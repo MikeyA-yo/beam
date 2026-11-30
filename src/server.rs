@@ -1,4 +1,4 @@
-use std::future::{Future, IntoFuture};
+use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
+use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use rust_embed::Embed;
 use serde::Deserialize;
 use thiserror::Error;
@@ -49,6 +50,7 @@ pub struct AppState {
     pub clipboard: Clipboard,
     /// This PC's Wi-Fi hotspot, for connecting the phone directly.
     pub hotspot: Arc<Hotspot>,
+    pub(crate) secure_cookies: bool,
     /// Flips to `true` on Ctrl+C so long-lived tasks (WebSockets, the
     /// watcher) stop on their own instead of holding up the shutdown.
     shutdown: Arc<watch::Sender<bool>>,
@@ -66,6 +68,7 @@ impl AppState {
             phone_urls: Arc::new(Vec::new()),
             clipboard: Clipboard::system(),
             hotspot: Arc::new(Hotspot::new(String::new())),
+            secure_cookies: false,
             shutdown: Arc::new(watch::channel(false).0),
         }
     }
@@ -176,30 +179,52 @@ pub fn router(state: AppState) -> Router {
 /// transfers in progress [`SHUTDOWN_GRACE`] to finish.
 pub async fn serve(
     listener: TcpListener,
-    state: AppState,
+    mut state: AppState,
+    tls: Option<RustlsConfig>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
+    state.secure_cookies = tls.is_some();
     let _watcher = watcher::start(state.clone()).await;
-    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let server = axum::serve(
-        listener,
-        router(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async {
-        let _ = stop_rx.await;
-    })
-    .into_future();
-    let mut server = std::pin::pin!(server);
+    let service = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let (stop_http, wait_http) = tokio::sync::oneshot::channel::<()>();
+    let tls_handle = axum_server::Handle::new();
+    let server = async {
+        match tls {
+            Some(tls) => {
+                axum_server::Server::<SocketAddr>::from_listener(listener)
+                    .acceptor(RustlsAcceptor::new(tls))
+                    .handle(tls_handle.clone())
+                    .serve(service)
+                    .await
+            }
+            None => {
+                axum::serve(listener, service)
+                    .with_graceful_shutdown(async {
+                        let _ = wait_http.await;
+                    })
+                    .await
+            }
+        }
+    };
+    tokio::pin!(server);
 
     tokio::select! {
-        result = &mut server => return result,
+        result = &mut server => {
+            state.begin_shutdown();
+            return result;
+        }
         () = shutdown => {}
     }
     state.begin_shutdown();
-    let _ = stop_tx.send(());
+    if state.secure_cookies {
+        tls_handle.graceful_shutdown(None);
+    } else {
+        let _ = stop_http.send(());
+    }
     match tokio::time::timeout(SHUTDOWN_GRACE, server).await {
         Ok(result) => result,
         Err(_) => {
+            tls_handle.shutdown();
             tracing::info!("Stopping without waiting for unfinished transfers.");
             Ok(())
         }
@@ -238,7 +263,7 @@ async fn index(
             } else {
                 "/"
             };
-            connected_response(&state.token, state.session, target)
+            connected_response(&state, target)
         }
         Some(_) => {
             tracing::warn!(
@@ -247,7 +272,7 @@ async fn index(
             );
             unauthorized_page()
         }
-        None if auth::has_valid_cookie(&headers, &state.token) => {
+        None if auth::has_valid_cookie(&headers, &state.token, state.secure_cookies) => {
             html_page(StatusCode::OK, "index.html")
         }
         None => unauthorized_page(),
@@ -261,9 +286,13 @@ async fn index(
 /// navigation. A server redirect keeps that cross-site context, so the
 /// browser could drop the new cookie on the follow-up request. A refresh
 /// started by our own page counts as same-site.
-fn connected_response(token: &str, session: Duration, target: &str) -> Response {
+fn connected_response(state: &AppState, target: &str) -> Response {
     let mut res = html_template(StatusCode::OK, "connected.html", &[("{{TARGET}}", target)]);
-    match HeaderValue::from_str(&auth::session_cookie(token, session)) {
+    match HeaderValue::from_str(&auth::session_cookie(
+        &state.token,
+        state.session,
+        state.secure_cookies,
+    )) {
         Ok(cookie) => {
             res.headers_mut().insert(header::SET_COOKIE, cookie);
         }
@@ -350,6 +379,7 @@ fn qr_codes_html(urls: &[String]) -> String {
         );
         let host = url
             .trim_start_matches("http://")
+            .trim_start_matches("https://")
             .split(':')
             .next()
             .unwrap_or_default();

@@ -1,2 +1,4 @@
 /target
 /tmp-share
+/cert.pem
+/key.pem

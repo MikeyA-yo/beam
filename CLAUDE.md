@@ -6,7 +6,7 @@ Instructions for any AI coding agent working in this repo. Read `PRD.md` first; 
 
 ## Project in one paragraph
 
-Beam (working name) is a single Rust binary that runs on a PC and lets a phone send and receive files through its browser over the local network. The PC prints a QR code containing a URL with a session token; the phone scans it, opens a small embedded web page, and uploads or downloads files. v1 is files; v1.1 adds clipboard sharing on request (text on every platform, images on Windows). v1.2 serves files from anywhere on the PC without copying, and lets the PC switch the shared folder while running. v1.3 can turn the PC into a Wi-Fi hotspot so the phone connects to it directly. No HTTPS, no mobile app.
+Beam (working name) is a single Rust binary that runs on a PC and lets a phone send and receive files through its browser over the local network. The PC prints a QR code containing a URL with a session token; the phone scans it, opens a small embedded web page, and uploads or downloads files. v1 is files; v1.1 adds clipboard sharing on request (text on every platform, images on Windows). v1.2 serves files from anywhere on the PC without copying, and lets the PC switch the shared folder while running. v1.3 can turn the PC into a Wi-Fi hotspot so the phone connects to it directly. HTTPS is available with a local certificate and key.
 
 ## Working style
 
@@ -121,4 +121,4 @@ Releasing: set `version` in `Cargo.toml`, commit, then push a matching tag (`git
 
 ## Out of scope for v1 (do not build)
 
-Automatic clipboard sync, files on the clipboard (other than a single copied image file), HTTPS, PWA or service workers, Wi-Fi Direct or Quick Share, mDNS, pairing beyond the remembered session key (FR-6a, FR-6b), internet relay, folder uploads, zip downloads, a tray app, and any mobile app. These are listed under Future in the PRD.
+Automatic clipboard sync, files on the clipboard (other than a single copied image file), PWA or service workers, Wi-Fi Direct or Quick Share, mDNS, pairing beyond the remembered session key (FR-6a, FR-6b), internet relay, folder uploads, zip downloads, a tray app, and any mobile app. These are listed under Future in the PRD.
