@@ -20,7 +20,7 @@ Send files between your PC and your phone over Wi-Fi. Run Beam on the PC, scan t
 2. Run it. A QR code appears in the terminal, and a larger one opens in your browser.
 3. Scan the QR code with your phone's camera, with the phone on the same Wi-Fi as the PC.
 
-Files you send from the phone go to `Downloads/Beam` on the PC. Put files there (or pass them to Beam, see below) to make them available on the phone. Press **Ctrl+C** in the terminal to stop; the QR code stops working at the same moment.
+Files you send from the phone go to `Downloads/Beam` on the PC. Put files there (or pass them to Beam, see below) to make them available on the phone. Press **Ctrl+C** in the terminal to stop. The phone stays connected for 24 hours after scanning, even if you restart Beam in between, so you don't have to scan every time (see `--session` and `--no-expire` below).
 
 ### Windows
 
@@ -43,6 +43,12 @@ With [Rust](https://rustup.rs) 1.88 or newer:
 cargo install --git https://github.com/MikeyA-yo/beam
 ```
 
+### Updating
+
+From v0.2.0 on, run `beam update`. It downloads the newest release from GitHub, checks it against the release's checksums, and replaces the program in place. `beam update --check` only says whether there's a newer version. It uses the `curl` program that comes with Windows 10 and 11, macOS and Linux. If Beam lives in a system folder, run the update as an administrator (or with `sudo`).
+
+On v0.1.0, download the new version from the [Releases](https://github.com/MikeyA-yo/beam/releases) page once.
+
 ## Usage
 
 ```
@@ -56,6 +62,9 @@ beam [OPTIONS] [FILES]...
 | `beam --dir D:\Transfers` | Share a different folder |
 | `beam --port 9000` | Use a different port. If the port is taken, Beam tries the next few on its own. |
 | `beam --no-open` | Don't open the QR code page in the browser; the terminal QR code is enough |
+| `beam --session 7d` | Keep the phone connected for up to 7 days after it scans (default 24 hours). Use less, like `--session 30m`, on a PC that isn't yours. Beam remembers the choice for later runs. |
+| `beam --no-expire` | Keep the phone connected until you start Beam with `--new-key`, so you never rescan. Only on your own PC. Beam remembers this too; `--session` turns expiry back on. |
+| `beam --new-key` | Make a new QR code, so phones that scanned before have to scan again |
 | `beam --hotspot` | Windows: turn this PC into a Wi-Fi hotspot and connect the phone straight to it (see below). Handy in a desktop shortcut. |
 | `beam --help` | Show all options |
 
@@ -92,11 +101,11 @@ Beam never overwrites anything: if a file with the same name exists, the new one
 
 Beam is meant for networks you trust, like your home Wi-Fi or your own hotspot.
 
-- **Only someone with the QR code can connect.** It carries a random key, which is new every time Beam starts. The phone keeps it as a login cookie for at most 24 hours, and it stops working as soon as Beam stops.
+- **Only someone with the QR code can connect.** It carries a random key. Beam remembers the key for the session length (24 hours by default, `--session` up to 7 days), so it survives a restart, then makes a new one. The phone keeps it as a login cookie for the same length. With `--no-expire` the key never runs out, so anyone who ever got the QR code (a photo of your screen, say) can connect whenever Beam runs, until you use `--new-key`. `--new-key` makes a new key at once, so every phone that scanned before is shut out. The key is saved in your own app-data folder on the PC, which other accounts can't read.
 - **The connection is not encrypted.** Beam uses plain HTTP, so someone on the same network who can watch its traffic could see the files you send. Avoid public Wi-Fi, or use your phone's hotspot.
 - **Only what you share is exposed:** the shared folder, and any single files you add. File names from the phone are cleaned, so they can't escape the folder or overwrite files, and downloads can't reach anything else. Only the PC itself can change what's shared, never the phone.
 - **The clipboard is read only when you tap Get from PC.** Its contents never appear in Beam's log; only the type and size do.
-- **Beam makes no internet connections and collects no data.**
+- **Beam makes no internet connections and collects no data.** The one exception is `beam update`, which contacts GitHub only when you run it. Beam never checks for updates on its own.
 
 ## Platform support
 

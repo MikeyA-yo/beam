@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
@@ -26,17 +28,17 @@ pub fn has_valid_cookie(headers: &HeaderMap, token: &str) -> bool {
         .any(|(_, value)| tokens_match(token, value))
 }
 
-/// How long the phone stays logged in, at most. Without a `Max-Age` the
-/// cookie would only last for the browser session, and Android often closes
-/// Chrome in the background, so the phone was asked to scan again after
-/// just switching apps. The cookie still stops working the moment Beam
-/// exits, because the token changes on every run.
-pub const COOKIE_MAX_AGE_SECS: u32 = 24 * 60 * 60;
-
+/// `max_age` is the session length (`--session`). Without a `Max-Age` the
+/// cookie would only last for the browser session, and Android often
+/// closes Chrome in the background, so the phone was asked to scan again
+/// after just switching apps. The cookie stops working sooner if Beam
+/// starts with a new key.
+///
 /// No `Secure`, because Beam is plain HTTP.
-pub fn session_cookie(token: &str) -> String {
+pub fn session_cookie(token: &str, max_age: Duration) -> String {
     format!(
-        "{COOKIE_NAME}={token}; Path=/; Max-Age={COOKIE_MAX_AGE_SECS}; HttpOnly; SameSite=Strict"
+        "{COOKIE_NAME}={token}; Path=/; Max-Age={}; HttpOnly; SameSite=Strict",
+        max_age.as_secs()
     )
 }
 
@@ -94,12 +96,13 @@ mod tests {
 
     #[test]
     fn cookie_attributes() {
-        let c = session_cookie("tok");
+        let c = session_cookie("tok", Duration::from_secs(86400));
         assert!(c.starts_with("beam_session=tok;"));
         assert!(c.contains("HttpOnly"));
         assert!(c.contains("SameSite=Strict"));
         assert!(c.contains("Path=/"));
-        // Survives the phone's browser restarting (but not Beam restarting).
+        // Survives the phone's browser restarting.
         assert!(c.contains("Max-Age=86400"));
+        assert!(session_cookie("tok", Duration::from_secs(1800)).contains("Max-Age=1800;"));
     }
 }

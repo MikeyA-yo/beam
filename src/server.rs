@@ -21,7 +21,7 @@ use crate::config::SharedDir;
 use crate::events::{self, Event};
 use crate::hotspot::{self, Hotspot};
 use crate::share::{self, Share};
-use crate::{auth, files, human, qr, socket, upload, watcher};
+use crate::{auth, files, human, qr, session, socket, upload, watcher};
 
 /// How many ports to try, starting from the requested one.
 pub const PORT_ATTEMPTS: u16 = 10;
@@ -37,6 +37,8 @@ struct Assets;
 #[derive(Clone)]
 pub struct AppState {
     pub token: Arc<str>,
+    /// How long a phone's login lasts after it scans (`--session`).
+    pub session: Duration,
     /// The shared folder and files shared from elsewhere.
     pub share: Arc<Share>,
     /// Live updates for every connected page.
@@ -58,6 +60,7 @@ impl AppState {
     pub fn new(token: String, folder: SharedDir) -> Self {
         Self {
             token: token.into(),
+            session: session::DEFAULT,
             share: Arc::new(Share::new(folder)),
             events: events::channel(),
             phone_urls: Arc::new(Vec::new()),
@@ -65,6 +68,11 @@ impl AppState {
             hotspot: Arc::new(Hotspot::new(String::new())),
             shutdown: Arc::new(watch::channel(false).0),
         }
+    }
+
+    pub fn with_session(mut self, length: Duration) -> Self {
+        self.session = length;
+        self
     }
 
     pub fn with_hotspot(mut self, hotspot: Hotspot) -> Self {
@@ -230,7 +238,7 @@ async fn index(
             } else {
                 "/"
             };
-            connected_response(&state.token, target)
+            connected_response(&state.token, state.session, target)
         }
         Some(_) => {
             tracing::warn!(
@@ -253,9 +261,9 @@ async fn index(
 /// navigation. A server redirect keeps that cross-site context, so the
 /// browser could drop the new cookie on the follow-up request. A refresh
 /// started by our own page counts as same-site.
-fn connected_response(token: &str, target: &str) -> Response {
+fn connected_response(token: &str, session: Duration, target: &str) -> Response {
     let mut res = html_template(StatusCode::OK, "connected.html", &[("{{TARGET}}", target)]);
-    match HeaderValue::from_str(&auth::session_cookie(token)) {
+    match HeaderValue::from_str(&auth::session_cookie(token, session)) {
         Ok(cookie) => {
             res.headers_mut().insert(header::SET_COOKIE, cookie);
         }

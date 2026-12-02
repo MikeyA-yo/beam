@@ -76,6 +76,11 @@ pub fn generate_token() -> String {
         })
 }
 
+/// True for exactly what [`generate_token`] makes.
+pub fn looks_like_token(s: &str) -> bool {
+    s.len() == TOKEN_BYTES * 2 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,6 +92,18 @@ mod tests {
         assert_eq!(a.len(), TOKEN_BYTES * 2);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+        assert!(looks_like_token(&a));
+    }
+
+    #[test]
+    fn only_our_tokens_look_like_tokens() {
+        let t = generate_token();
+        assert!(!looks_like_token(&t[1..]));
+        assert!(!looks_like_token(&format!("{t}0")));
+        assert!(!looks_like_token(&"A".repeat(t.len())));
+        assert!(!looks_like_token(&"g".repeat(t.len())));
+        assert!(!looks_like_token(&format!("{};", &t[1..])));
+        assert!(!looks_like_token(""));
     }
 
     #[test]

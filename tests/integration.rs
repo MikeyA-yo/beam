@@ -30,6 +30,14 @@ impl TestServer {
 
     /// `urls` gets the token and returns the phone URLs to advertise.
     async fn start_with_phone_urls(urls: impl FnOnce(&str) -> Vec<String>) -> Self {
+        Self::start_with(urls, |state| state).await
+    }
+
+    /// `configure` adjusts the state before the server starts.
+    async fn start_with(
+        urls: impl FnOnce(&str) -> Vec<String>,
+        configure: impl FnOnce(AppState) -> AppState,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let token = beam::config::generate_token();
         let clipboard = beam::clipboard::Memory::default();
@@ -37,9 +45,11 @@ impl TestServer {
             display: dir.path().to_path_buf(),
             canonical: dir.path().canonicalize().unwrap(),
         };
-        let state = AppState::new(token.clone(), folder)
-            .with_phone_urls(urls(&token))
-            .with_clipboard(beam::clipboard::Clipboard::with_backend(clipboard.clone()));
+        let state = configure(
+            AppState::new(token.clone(), folder)
+                .with_phone_urls(urls(&token))
+                .with_clipboard(beam::clipboard::Clipboard::with_backend(clipboard.clone())),
+        );
         let share = state.share.clone();
         // Ends with the test's runtime.
         beam::watcher::start(state.clone()).await;
@@ -169,6 +179,24 @@ async fn wrong_token_is_rejected_without_cookie() {
     let res = s.client.get(s.url("/?t=deadbeef")).send().await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     assert!(res.headers().get(SET_COOKIE).is_none());
+}
+
+#[tokio::test]
+async fn the_cookie_lasts_as_long_as_the_session() {
+    let s = TestServer::start_with(
+        |_| Vec::new(),
+        |state| state.with_session(std::time::Duration::from_secs(30 * 60)),
+    )
+    .await;
+    let res = s
+        .client
+        .get(s.url(&format!("/?t={}", s.token)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let cookie = res.headers()[SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains("Max-Age=1800;"), "{cookie}");
 }
 
 #[tokio::test]

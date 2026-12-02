@@ -27,7 +27,7 @@ Run one command on the PC, scan a QR code with the phone, and start sending file
 - HTTPS, PWA install, or Android share-sheet integration
 - Internet relay or transfers across different networks
 - Automatic device discovery (mDNS); the QR code is the discovery mechanism
-- Multiple PCs, multi-user accounts, or persistent pairing
+- Multiple PCs, multi-user accounts, or pairing beyond the remembered session key (FR-6a)
 - Folder upload or zipped multi-file download
 - A desktop GUI or tray app on the PC side (the terminal plus a local web page showing the QR code is enough; see FR-4a)
 
@@ -47,7 +47,7 @@ The primary user is Ay: one PC, one phone, same Wi-Fi or the phone's hotspot.
 3. User scans the QR with the phone camera. Chrome opens the page and the token is stored as a cookie.
 4. The page shows two sections: **Send to PC** (file picker plus upload progress) and **On PC** (list of files available to download).
 5. Uploads appear in the PC's shared folder. Files added to the shared folder on the PC appear on the phone's list without a manual refresh.
-6. User presses Ctrl+C on the PC to stop. The token dies with the process.
+6. User presses Ctrl+C on the PC to stop. The token is remembered for the session length (FR-6a), so the phone stays connected if Beam starts again within it.
 
 ## 6. Functional requirements
 
@@ -55,14 +55,16 @@ The primary user is Ay: one PC, one phone, same Wi-Fi or the phone's hotspot.
 
 - **FR-1:** Detect the machine's LAN IPv4 address. If several interfaces qualify, prefer private ranges (192.168.x.x, 10.x.x.x, 172.16 to 31.x.x) and print all candidates.
 - **FR-2:** Bind to `0.0.0.0` on a configurable port (default 8080). If the port is taken, try the next few and print the one used.
-- **FR-3:** Generate a random session token (at least 128 bits, URL-safe) on every start.
+- **FR-3:** Generate a random session token (at least 128 bits, URL-safe). It is reused across restarts only as FR-6a allows; otherwise every start makes a new one.
 - **FR-4:** Print the full URL and render it as a QR code in the terminal.
 - **FR-4a:** Also open the PC's default browser at a local page (`/qr`) that shows the QR code large, one per LAN address with a switcher. The page is a web UI served by Beam, not a desktop app, and sits behind the same cookie auth (the browser link exchanges the token first). The terminal output stays as in FR-4. `--no-open` disables opening the browser.
 - **FR-5:** Use a shared folder, by default `~/Downloads/Beam` (create it if missing), overridable with `--dir`, and switchable while Beam runs (FR-33).
 
 ### 6.2 Auth
 
-- **FR-6:** A request to `/?t=<token>` with the correct token sets an `HttpOnly`, `SameSite=Strict` session cookie and redirects to `/` to strip the token from the URL. The cookie has a 24-hour `Max-Age`, so the phone stays logged in when Android closes Chrome in the background. It still stops working when Beam exits, because the token changes on every run.
+- **FR-6:** A request to `/?t=<token>` with the correct token sets an `HttpOnly`, `SameSite=Strict` session cookie and redirects to `/` to strip the token from the URL. The cookie's `Max-Age` is the session length (FR-6a, 24 hours by default), so the phone stays logged in when Android closes Chrome in the background.
+- **FR-6a:** `--session <TIME>` sets the session length: `30m`, `12h`, `7d` and so on, from 1 minute to 7 days, default 24 hours. Beam saves the token in the user's app-data folder (readable only by that user) and reuses it on later starts until it is older than the session length, so the phone doesn't have to scan again after a restart. A shorter `--session` takes effect at the next start. `--new-key` replaces the saved token straight away, so every phone that scanned before is shut out. If the file is missing, unreadable, or doesn't hold a well-formed token, Beam makes a new one; failing to save it only means phones scan again after a restart. While Beam runs, the token it started with keeps working.
+- **FR-6b:** `--no-expire` keeps the saved token until `--new-key`, however old it is; the cookie gets a 400-day `Max-Age`, the most browsers allow. The token is saved with its lifetime (a length, or no expiry), and a start with neither `--session` nor `--no-expire` keeps that lifetime, so a shortcut that forgets the option doesn't force a rescan. A start with one of them changes it and saves the change. Either way the saved token is reused only while it is within both its own lifetime and the new one: a shorter session takes effect at once, and `--no-expire` never revives a token that already ran out. `--no-expire` and `--session` can't be combined.
 - **FR-7:** Every other route rejects requests without a valid cookie with 401. The page shows a "scan the QR code again" message.
 - **FR-8:** Compare tokens in constant time.
 
@@ -124,6 +126,13 @@ Through a router, every byte crosses the air twice on one shared channel, often 
 - **FR-40:** Same PC-only rule as FR-35: the hotspot routes answer the loopback address only and take JSON only. The password is shown on the PC's screen and in the QR code, never logged.
 - **FR-41:** Windows treats the hotspot as a public network, so the page tells people to allow Beam through the firewall on public networks too.
 
+### 6.10 Updating itself (v0.2)
+
+- **FR-42:** `beam update` installs the newest published (non-draft) GitHub release newer than the running version, pre-releases included, compared by semantic-versioning rules. `beam update --check` only reports. This is the one exception to "no outbound network calls": it runs only when the user types it, and Beam never checks for updates on its own.
+- **FR-43:** Downloads go through the system's `curl` (HTTPS only, including redirects; on Windows the copy in `System32`), and must come from this repository's release download URLs. The download must match its line in the release's `SHA256SUMS.txt`, or nothing is installed. On macOS and Linux the `.tar.gz` is unpacked with the system's `tar`.
+- **FR-44:** The new program is staged next to the old one, then swapped in by renames. It must start and report the expected version with `--version`, or the old program is put back. Windows can't delete a running program, so the old copy (`beam.exe.old`) is removed on the next start.
+- **FR-45:** Clear messages for every failure: no `curl`, no internet (with curl's reason), a checksum mismatch, no download for this kind of computer, and no permission to replace the program (suggest administrator or `sudo`).
+
 ## 7. Non-functional requirements
 
 - **Single binary:** HTML, CSS, and JS are embedded in the binary. The page loads no external CDN, font, or script, because the phone may have no internet.
@@ -131,7 +140,7 @@ Through a router, every byte crosses the air twice on one shared channel, often 
 - **Platforms:** Windows 10/11 is the primary target. The code should also build and run on Linux and macOS without changes.
 - **Mobile UI:** works well on a narrow phone screen with large tap targets. Works in Chrome on Android; Safari on iOS should not break.
 - **Resilience:** one failed upload never crashes the server or affects other transfers.
-- **No telemetry, no outbound network calls.**
+- **No telemetry, no outbound network calls,** except `beam update` when the user runs it (FR-42).
 
 ## 8. API sketch
 
@@ -171,7 +180,7 @@ Example event over the WebSocket:
 
 ## 10. Security
 
-The threat model is other people on the same Wi-Fi. The token in the QR code is the only thing that grants access, it rotates on every run, and it never appears in server logs. Transport is plain HTTP in v1, so traffic on the local network is not encrypted; this is an accepted v1 tradeoff and HTTPS is planned for v2. Filename sanitization and path containment are mandatory because the server writes attacker-influenced names to disk. The clipboard can hold secrets, so it is only read when the phone asks and its contents are never logged. Changing what is shared would let anyone holding the QR code reach any folder on the PC, so it is restricted to the PC itself (FR-35), not merely to holders of the cookie.
+The threat model is other people on the same Wi-Fi. The token in the QR code is the only thing that grants access. It is remembered on the PC for the session length (at most 7 days, FR-6a), then replaced; `--new-key` replaces it at once. `--no-expire` (FR-6b) trades that limit for convenience, so it is meant only for the user's own PC. `beam update` only installs a download that matches the release's published checksum and comes from this repository's releases (FR-43). It never appears in server logs. Transport is plain HTTP in v1, so traffic on the local network is not encrypted; this is an accepted v1 tradeoff and HTTPS is planned for v2. Filename sanitization and path containment are mandatory because the server writes attacker-influenced names to disk. The clipboard can hold secrets, so it is only read when the phone asks and its contents are never logged. Changing what is shared would let anyone holding the QR code reach any folder on the PC, so it is restricted to the PC itself (FR-35), not merely to holders of the cookie.
 
 ## 11. Acceptance criteria
 
@@ -181,7 +190,7 @@ v1 is done when all of these pass on the real setup (Windows laptop + Android ph
 2. A 2 GB file uploads from the phone and downloads to the phone successfully, with server memory staying flat.
 3. Ten files selected at once all upload, with individual progress.
 4. A file dropped into the shared folder in Explorer appears on the phone within about a second, without refreshing.
-5. Opening the page without the token, or with an old token from a previous run, is rejected.
+5. Opening the page without the token, or with a token that has been replaced (expired, or `--new-key`), is rejected.
 6. Uploading a file named `../../evil.txt` or `CON.txt` results in a safely renamed file inside the shared folder.
 7. Killing the browser mid-upload leaves no partial file behind.
 8. The binary runs on a machine with no internet connection.
@@ -201,7 +210,7 @@ v1 is done when all of these pass on the real setup (Windows laptop + Android ph
 
 - Clipboard extras: optional live sync, clipboard images on macOS and Linux
 - HTTPS (local cert or the DNS-to-LAN-IP trick), which unlocks the real clipboard API (reading the phone's clipboard with one tap, copying images directly), PWA install, and an Android share target
-- mDNS discovery and persistent pairing so the QR is only needed once
+- mDNS discovery, and pairing beyond the remembered session key (FR-6a, FR-6b)
 - A PC-side web page with drag and drop
 - Folder uploads and zipped multi-file downloads
 - System tray app on Windows and a right-click "Send to phone" entry
@@ -212,4 +221,4 @@ v1 is done when all of these pass on the real setup (Windows laptop + Android ph
 
 - Final name for the project
 - Should the shared folder double as the upload destination, or should uploads and outgoing files live in separate folders?
-- Should a session expire after a period of inactivity, or only on process exit? (Today: on process exit, or 24 hours after scanning, whichever comes first.)
+- Should a session expire after a period of inactivity, or only on process exit? (Today: the session length after scanning (FR-6a), and a replaced token after a restart past it or with `--new-key`.)

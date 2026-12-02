@@ -1,19 +1,24 @@
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 use beam::hotspot::{self, Hotspot, Network};
+use beam::session::{self, Lifetime};
 use beam::share::{Added, Share};
-use beam::{browser, config, net, server, upload};
+use beam::{browser, config, net, server, update, upload};
 
 /// Send files between this PC and your phone over the local network.
 #[derive(Parser)]
-#[command(name = "beam", version)]
+#[command(name = "beam", version, args_conflicts_with_subcommands = true)]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Shared folder. Uploads land here and its files are offered for download.
     /// Defaults to ~/Downloads/Beam.
     #[arg(long)]
@@ -33,9 +38,37 @@ struct Cli {
     #[arg(long)]
     hotspot: bool,
 
+    /// How long a phone stays connected after scanning, even if Beam
+    /// restarts in between: 30m, 12h, 7d (at most). Beam remembers it for
+    /// later runs. Default 24h. Use a short time on a PC that isn't yours.
+    #[arg(long, value_name = "TIME", value_parser = session::parse_length)]
+    session: Option<Duration>,
+
+    /// Keep phones connected until you start Beam with --new-key, however
+    /// long that is. Beam remembers it for later runs; --session turns
+    /// expiry back on. Only on your own PC.
+    #[arg(long, conflicts_with = "session")]
+    no_expire: bool,
+
+    /// Start over with a new QR code, so phones that scanned before have
+    /// to scan again.
+    #[arg(long)]
+    new_key: bool,
+
     /// Files to offer to the phone, from anywhere on this PC (another
     /// drive, say). They're served from where they are, never copied.
     files: Vec<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Download and install the newest version of Beam from GitHub. This
+    /// is the only time Beam goes online, and only when you ask.
+    Update {
+        /// Only say whether a newer version is out; don't install it.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[tokio::main]
@@ -49,6 +82,13 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
+    update::remove_leftovers();
+    if let Some(Command::Update { check }) = cli.command {
+        return tokio::task::spawn_blocking(move || update::run(check))
+            .await
+            .context("the update stopped unexpectedly")?
+            .map_err(|e| anyhow::anyhow!("Update failed: {e}"));
+    }
 
     let dir = match cli.dir {
         Some(d) => d,
@@ -59,7 +99,18 @@ async fn main() -> anyhow::Result<()> {
     if removed > 0 {
         tracing::info!("Removed {removed} unfinished upload(s) left by an earlier run.");
     }
-    let token = config::generate_token();
+    let wanted = if cli.no_expire {
+        Some(Lifetime::Forever)
+    } else {
+        cli.session.map(Lifetime::For)
+    };
+    let key = session::load_or_create(
+        session::default_path().as_deref(),
+        wanted,
+        cli.new_key,
+        SystemTime::now(),
+    );
+    let token = key.token.clone();
 
     let listener = server::bind(cli.port).await?;
     let port = listener
@@ -88,6 +139,8 @@ async fn main() -> anyhow::Result<()> {
         phone_urls: &phone_urls,
         qr_page: &qr_page,
         token: &token,
+        key: &key,
+        new_key: cli.new_key,
         hotspot: network.as_ref().map(|n| (n, hotspot.beam_url())),
     });
 
@@ -99,7 +152,9 @@ async fn main() -> anyhow::Result<()> {
         println!();
     }
 
-    let mut state = server::AppState::new(token, shared).with_phone_urls(phone_urls);
+    let mut state = server::AppState::new(token, shared)
+        .with_phone_urls(phone_urls)
+        .with_session(key.lifetime.cookie_max_age());
     state.hotspot = hotspot.clone();
     // Nothing is copied, so this is quick enough to do before serving.
     share_files(&state.share, &cli.files);
@@ -113,7 +168,21 @@ async fn main() -> anyhow::Result<()> {
     }
     served.context("server stopped unexpectedly")?;
 
-    println!("Stopped. The QR code from this run no longer works.");
+    match key.left(SystemTime::now()) {
+        _ if !key.saved => println!("Stopped. The QR code from this run no longer works."),
+        None => {
+            println!("Stopped. Your phone stays connected for next time");
+            println!("(start Beam with --new-key to make a new QR code).");
+        }
+        Some(left) if !left.is_zero() => {
+            println!(
+                "Stopped. Start Beam again within {} and your phone stays connected",
+                session::describe(left)
+            );
+            println!("(or start it with --new-key to make a new QR code).");
+        }
+        Some(_) => println!("Stopped. The QR code from this run no longer works."),
+    }
     Ok(())
 }
 
@@ -149,6 +218,8 @@ struct Banner<'a> {
     phone_urls: &'a [String],
     qr_page: &'a str,
     token: &'a str,
+    key: &'a session::Key,
+    new_key: bool,
     /// The hotspot's network and the link for phones on it, if it's on.
     hotspot: Option<(&'a Network, &'a str)>,
 }
@@ -169,6 +240,7 @@ fn print_banner(b: &Banner) {
             b.requested_port, b.port
         );
     }
+    print_session(b);
     println!();
 
     if let Some((network, url)) = b.hotspot {
@@ -234,6 +306,30 @@ fn print_banner(b: &Banner) {
     println!("with --hotspot to connect the phone straight to this PC.");
     println!("Press Ctrl+C or close this window to stop.");
     println!();
+}
+
+fn print_session(b: &Banner) {
+    if b.key.reused {
+        println!("Same QR code as last time, so phones that scanned it are still connected.");
+    } else if b.new_key {
+        println!("New QR code: phones that scanned an older one need to scan again.");
+    }
+    match (b.key.lifetime, b.key.saved) {
+        (Lifetime::Forever, true) => {
+            println!("Phones stay connected until you start Beam with --new-key (--no-expire).");
+            println!("(--session 24h turns expiry back on.)");
+        }
+        (Lifetime::Forever, false) => println!("Phones stay connected until Beam stops."),
+        (Lifetime::For(length), true) => {
+            let length = session::describe(length);
+            println!("Phones stay connected for {length} after scanning, even if Beam restarts.");
+            println!("(Change it with --session 7d, or --no-expire. Start over with --new-key.)");
+        }
+        (Lifetime::For(length), false) => {
+            let length = session::describe(length);
+            println!("Phones stay connected for {length} after scanning, until Beam stops.");
+        }
+    }
 }
 
 fn share_files(share: &Share, paths: &[PathBuf]) {

@@ -37,6 +37,7 @@ Rust stable, 2021 edition or newer. Expected crates (check crates.io for current
 - `arboard` (default features off, so text only) for clipboard text
 - `windows-sys`, Windows only, for `SO_EXCLUSIVEADDRUSE` and clipboard images. Its `unsafe` stays in `socket.rs` and `clipboard/win.rs`, with a `SAFETY` comment on every block.
 - `windows`, Windows only, for Windows Mobile Hotspot (a WinRT API) in `hotspot.rs`. Its bindings are safe; no `unsafe` there.
+- `sha2` to check `beam update` downloads against the release's SHA256SUMS
 - Dev only: `reqwest` and `tempfile` for integration tests
 
 ## Suggested layout
@@ -52,6 +53,8 @@ src/
   events.rs      WebSocket handler and broadcast channel
   watcher.rs     folder watching, emits events
   sanitize.rs    filename sanitization and path containment
+  session.rs     the session key, remembered between runs (--session, --no-expire)
+  update.rs      `beam update`: newest GitHub release via the system's curl, checksum, swap
   share.rs       the shared folder (switchable from the PC only), files shared in place
   hotspot.rs     the PC's Wi-Fi hotspot for a direct connection (Windows), PC only
   clipboard.rs   clipboard thread, backends, /api/clipboard handlers
@@ -75,7 +78,7 @@ These come from the PRD and are not optional.
 6. **Path containment on downloads.** Canonicalize the requested path and confirm it is inside the canonicalized shared folder, including after resolving symlinks. The only exception is a file the person at the PC shared from elsewhere (PRD FR-32), which resolves to exactly its registered path. Anything else returns 404.
 7. **Auth on every route** except the initial `/?t=<token>` exchange. Use an `HttpOnly`, `SameSite=Strict` cookie. Compare tokens in constant time. Never log the token.
 8. **No external resources in the web page.** No CDNs, Google Fonts, or remote scripts. The phone may have no internet. Plain HTML, CSS, and vanilla JS are preferred; no frontend build step.
-9. **No outbound network calls and no telemetry** from the binary.
+9. **No outbound network calls and no telemetry** from the binary. The one exception is `beam update` (PRD FR-42), which runs only when the user types it; never check for updates on your own.
 10. **No `unwrap()` or `expect()` on anything driven by client input or the filesystem.** Return proper errors and keep the server running.
 
 ## Implementation notes
@@ -118,4 +121,4 @@ Releasing: set `version` in `Cargo.toml`, commit, then push a matching tag (`git
 
 ## Out of scope for v1 (do not build)
 
-Automatic clipboard sync, files on the clipboard (other than a single copied image file), HTTPS, PWA or service workers, Wi-Fi Direct or Quick Share, mDNS, persistent pairing, internet relay, folder uploads, zip downloads, a tray app, and any mobile app. These are listed under Future in the PRD.
+Automatic clipboard sync, files on the clipboard (other than a single copied image file), HTTPS, PWA or service workers, Wi-Fi Direct or Quick Share, mDNS, pairing beyond the remembered session key (FR-6a, FR-6b), internet relay, folder uploads, zip downloads, a tray app, and any mobile app. These are listed under Future in the PRD.
