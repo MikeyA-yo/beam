@@ -164,6 +164,81 @@ async fn eventually(timeout: Duration, mut check: impl FnMut() -> bool) -> bool 
 // ---- Auth (M1) ----
 
 #[tokio::test]
+async fn tls_serves_authenticated_transfers_and_rejects_plain_http() {
+    // This certificate and private key are public test fixtures for loopback only.
+    let cert = include_bytes!("fixtures/localhost-cert.pem");
+    let key = include_bytes!("fixtures/localhost-key.pem");
+    let tls = axum_server::tls_rustls::RustlsConfig::from_pem(cert.to_vec(), key.to_vec())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let token = beam::config::generate_token();
+    let state = AppState::new(
+        token.clone(),
+        beam::config::prepare_dir(dir.path()).unwrap(),
+    )
+    .with_session(Duration::from_secs(1800));
+    let listener = server::bind_on(std::net::Ipv4Addr::LOCALHOST, 0)
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(server::serve(listener, state, Some(tls), async move {
+        let _ = shutdown.await;
+    }));
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .tls_certs_only([reqwest::Certificate::from_pem(cert).unwrap()])
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    assert!(client.get(format!("http://{addr}/")).send().await.is_err());
+
+    let url = format!("https://{addr}");
+    let res = client
+        .get(format!("{url}/?t={token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let set_cookie = header(&res, "set-cookie");
+    assert!(set_cookie.split("; ").any(|attr| attr == "Secure"));
+    assert!(set_cookie.contains("Max-Age=1800;"));
+    let (cookie, _) = set_cookie.split_once(';').unwrap();
+    assert_eq!(cookie, format!("__Secure-beam_session={token}"));
+
+    let data = b"transferred over TLS";
+    let res = client
+        .post(format!("{url}/api/upload"))
+        .header(COOKIE, cookie)
+        .header(
+            CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(multipart_body(&[("tls.txt", data)]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = client
+        .get(format!("{url}/api/files/tls.txt"))
+        .header(COOKIE, cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.bytes().await.unwrap().as_ref(), data);
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(server::SHUTDOWN_GRACE + Duration::from_secs(1), serving)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn page_without_cookie_asks_to_rescan() {
     let s = TestServer::start().await;
     let res = s.client.get(s.url("/")).send().await.unwrap();
@@ -217,6 +292,7 @@ async fn token_exchange_sets_strict_httponly_cookie_and_moves_to_root() {
         .unwrap()
         .to_owned();
     assert!(cookie.starts_with(&format!("beam_session={};", s.token)));
+    assert!(!cookie.split("; ").any(|attr| attr == "Secure"));
     assert!(cookie.contains("HttpOnly"));
     assert!(cookie.contains("SameSite=Strict"));
     assert!(cookie.contains("Max-Age=86400"));
@@ -1053,8 +1129,8 @@ async fn qr_page_requires_cookie() {
 async fn qr_page_shows_a_code_for_every_address() {
     let s = TestServer::start_with_phone_urls(|t| {
         vec![
-            format!("http://192.168.1.5:8080/?t={t}"),
-            format!("http://10.0.0.7:8080/?t={t}"),
+            format!("https://192.168.1.5:8080/?t={t}"),
+            format!("https://10.0.0.7:8080/?t={t}"),
         ]
     })
     .await;
@@ -1063,8 +1139,9 @@ async fn qr_page_shows_a_code_for_every_address() {
     assert_eq!(header(&res, "cache-control"), "no-store");
     let body = res.text().await.unwrap();
     assert_eq!(body.matches("<svg").count(), 2, "{body}");
-    assert!(body.contains(&format!("http://192.168.1.5:8080/?t={}", s.token)));
+    assert!(body.contains(&format!("https://192.168.1.5:8080/?t={}", s.token)));
     assert!(body.contains("data-pick=\"1\""), "address picker missing");
+    assert!(body.contains(">10.0.0.7</button>"), "address label missing");
     // The first code is visible, the second starts hidden.
     assert!(body.contains("data-i=\"0\"><svg"));
     assert!(body.contains("data-i=\"1\" hidden><svg"));

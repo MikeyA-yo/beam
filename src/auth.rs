@@ -9,22 +9,33 @@ use subtle::ConstantTimeEq;
 use crate::server::AppState;
 
 pub const COOKIE_NAME: &str = "beam_session";
+// A Secure cookie must use a different name so an HTTP session can still be set.
+const HTTPS_COOKIE_NAME: &str = "__Secure-beam_session";
+
+fn cookie_name(secure: bool) -> &'static str {
+    if secure {
+        HTTPS_COOKIE_NAME
+    } else {
+        COOKIE_NAME
+    }
+}
 
 /// Constant-time token comparison. Only the length can leak, and that is public anyway.
 pub fn tokens_match(expected: &str, provided: &str) -> bool {
     expected.as_bytes().ct_eq(provided.as_bytes()).into()
 }
 
-/// True if any `beam_session` cookie in the request carries the current token.
+/// True if a session cookie for this transport carries the current token.
 /// Checks all of them because a browser may still hold one from an older run.
-pub fn has_valid_cookie(headers: &HeaderMap, token: &str) -> bool {
+pub fn has_valid_cookie(headers: &HeaderMap, token: &str, secure: bool) -> bool {
+    let expected_name = cookie_name(secure);
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .filter(|(name, _)| *name == COOKIE_NAME)
+        .filter(|(name, _)| *name == expected_name)
         .any(|(_, value)| tokens_match(token, value))
 }
 
@@ -33,11 +44,11 @@ pub fn has_valid_cookie(headers: &HeaderMap, token: &str) -> bool {
 /// closes Chrome in the background, so the phone was asked to scan again
 /// after just switching apps. The cookie stops working sooner if Beam
 /// starts with a new key.
-///
-/// No `Secure`, because Beam is plain HTTP.
-pub fn session_cookie(token: &str, max_age: Duration) -> String {
+pub fn session_cookie(token: &str, max_age: Duration, secure: bool) -> String {
+    let name = cookie_name(secure);
+    let secure = if secure { "; Secure" } else { "" };
     format!(
-        "{COOKIE_NAME}={token}; Path=/; Max-Age={}; HttpOnly; SameSite=Strict",
+        "{name}={token}; Path=/; Max-Age={}; HttpOnly; SameSite=Strict{secure}",
         max_age.as_secs()
     )
 }
@@ -47,7 +58,9 @@ pub const UNAUTHORIZED_TEXT: &str = "Not connected. Scan the QR code shown on th
 /// Runs on every route. `/` is let through because its handler does the token
 /// exchange itself and serves a friendly HTML page on failure.
 pub async fn require_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    if req.uri().path() == "/" || has_valid_cookie(req.headers(), &state.token) {
+    if req.uri().path() == "/"
+        || has_valid_cookie(req.headers(), &state.token, state.secure_cookies)
+    {
         return next.run(req).await;
     }
     (StatusCode::UNAUTHORIZED, UNAUTHORIZED_TEXT).into_response()
@@ -77,32 +90,47 @@ mod tests {
     #[test]
     fn finds_cookie_among_others() {
         let h = headers(&["theme=dark; beam_session=tok; other=1"]);
-        assert!(has_valid_cookie(&h, "tok"));
+        assert!(has_valid_cookie(&h, "tok", false));
     }
 
     #[test]
     fn accepts_when_one_of_several_matches() {
         let h = headers(&["beam_session=old", "beam_session=tok"]);
-        assert!(has_valid_cookie(&h, "tok"));
+        assert!(has_valid_cookie(&h, "tok", false));
     }
 
     #[test]
     fn rejects_missing_wrong_or_misnamed() {
-        assert!(!has_valid_cookie(&headers(&[]), "tok"));
-        assert!(!has_valid_cookie(&headers(&["beam_session=nope"]), "tok"));
-        assert!(!has_valid_cookie(&headers(&["xbeam_session=tok"]), "tok"));
-        assert!(!has_valid_cookie(&headers(&["beam_session="]), "tok"));
+        for cookies in [
+            &[][..],
+            &["beam_session=nope"],
+            &["xbeam_session=tok"],
+            &["beam_session="],
+        ] {
+            assert!(!has_valid_cookie(&headers(cookies), "tok", false));
+        }
+    }
+
+    #[test]
+    fn selects_the_cookie_for_the_current_transport() {
+        let h = headers(&["__Secure-beam_session=tls-token; beam_session=plain-token"]);
+        assert!(has_valid_cookie(&h, "tls-token", true));
+        assert!(has_valid_cookie(&h, "plain-token", false));
+        assert!(!has_valid_cookie(&h, "tls-token", false));
+        assert!(!has_valid_cookie(&h, "plain-token", true));
     }
 
     #[test]
     fn cookie_attributes() {
-        let c = session_cookie("tok", Duration::from_secs(86400));
-        assert!(c.starts_with("beam_session=tok;"));
-        assert!(c.contains("HttpOnly"));
-        assert!(c.contains("SameSite=Strict"));
-        assert!(c.contains("Path=/"));
-        // Survives the phone's browser restarting.
-        assert!(c.contains("Max-Age=86400"));
-        assert!(session_cookie("tok", Duration::from_secs(1800)).contains("Max-Age=1800;"));
+        let max_age = Duration::from_secs(1800);
+        let attributes = "Path=/; Max-Age=1800; HttpOnly; SameSite=Strict";
+        assert_eq!(
+            session_cookie("tok", max_age, false),
+            format!("beam_session=tok; {attributes}")
+        );
+        assert_eq!(
+            session_cookie("tok", max_age, true),
+            format!("__Secure-beam_session=tok; {attributes}; Secure")
+        );
     }
 }

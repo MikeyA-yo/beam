@@ -68,6 +68,47 @@ beam [OPTIONS] [FILES]...
 | `beam --hotspot` | Windows: turn this PC into a Wi-Fi hotspot and connect the phone straight to it (see below). Handy in a desktop shortcut. |
 | `beam --help` | Show all options |
 
+### Encrypt transfers with HTTPS
+
+#### Create the certificate and key
+
+Install `mkcert` on the PC running Beam. [mkcert installation instructions](https://github.com/FiloSottile/mkcert#installation)
+
+Find the PC's LAN IP in the terminal link that Beam prints for your phone, then stop Beam. Open a terminal in a private folder outside the project and any shared folders. Replace `192.168.1.50` with that LAN IP before running these commands.
+
+```sh
+mkcert -install
+mkcert -cert-file cert.pem -key-file key.pem localhost 127.0.0.1 192.168.1.50
+```
+
+`mkcert -install` creates a local certificate authority (CA) and adds it to the PC's trust store. The second command creates the two PEM files Beam needs. Keep `127.0.0.1` for the PC's QR page. If you use Beam's Windows hotspot, add `192.168.137.1` to the end of the second command. You can also add other LAN IPs shown by Beam.
+
+Start Beam from the folder containing the new files. Restart the PC browser if it was open when you installed the CA.
+
+```sh
+beam --tls-cert cert.pem --tls-key key.pem
+```
+
+If you're running from source, use `cargo run -- --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem` from the project checkout with the actual paths to both files.
+
+#### Trust the certificate on your phone
+
+On the PC, run `mkcert -CAROOT` and copy only `rootCA.pem` from the printed folder to your phone. Install only the CA you created on your own PC. Keep `rootCA-key.pem` and Beam's `key.pem` private and outside any shared folders. [mkcert mobile setup](https://github.com/FiloSottile/mkcert#mobile-devices)
+
+- **Android.** In Settings, search for **Install a certificate**, choose **CA certificate**, and select `rootCA.pem`. The menu is usually under **Security & privacy → More security settings → Encryption & credentials**. [Android Settings certificate options](https://android.googlesource.com/platform/packages/apps/Settings/+/master/res/values-en-rCA/strings.xml)
+- **iPhone.** Open `rootCA.pem` on the phone and install the profile from **Settings → Profile Downloaded**. Then go to **Settings → General → About → Certificate Trust Settings** and enable full trust for the mkcert root. [Apple profile installation](https://support.apple.com/en-gb/102400) · [Apple certificate trust settings](https://support.apple.com/en-ca/102390)
+
+Scan the new HTTPS QR code after installing the root CA.
+
+#### Troubleshoot browser certificate warnings
+
+HTTPS encrypts the connection. The browser also checks that it trusts the certificate's issuer and that the certificate covers the IP in the URL. A self-signed certificate can trigger a warning even on `localhost`. [Chrome certificate verification](https://chromium.googlesource.com/chromium/src/net/+/HEAD/data/ssl/chrome_root_store/faq.md)
+
+- **`NET::ERR_CERT_AUTHORITY_INVALID`.** Install the root CA on the device showing the warning and reopen the browser. On iPhone, also enable full trust.
+- **`ERR_CERT_COMMON_NAME_INVALID`.** The IP in the QR link must be listed in the certificate's Subject Alternative Names. If the PC's LAN IP changed, create a new certificate with the current IP and restart Beam. You can reuse the same root CA.
+
+On Linux, older versions of mkcert can skip the certificate store used by newer Chrome or Chromium. If the warning persists after `mkcert -install`, open `chrome://settings/certificates` in the browser, import the `rootCA.pem` from `mkcert -CAROOT` as a trusted root, and restart the browser. [Chromium certificate management](https://chromium.googlesource.com/chromium/src/+/main/docs/linux/cert_management.md) · [mkcert compatibility issue](https://github.com/FiloSottile/mkcert/issues/671)
+
 ### Connect the phone directly (Windows, experimental)
 
 On the page that opens in your PC's browser, pick **Direct to this PC** and click **Turn on this PC's hotspot**, or start Beam with `beam --hotspot`. Then, on the phone:
@@ -102,7 +143,8 @@ Beam never overwrites anything: if a file with the same name exists, the new one
 Beam is meant for networks you trust, like your home Wi-Fi or your own hotspot.
 
 - **Only someone with the QR code can connect.** It carries a random key. Beam remembers the key for the session length (24 hours by default, `--session` up to 7 days), so it survives a restart, then makes a new one. The phone keeps it as a login cookie for the same length. With `--no-expire` the key never runs out, so anyone who ever got the QR code (a photo of your screen, say) can connect whenever Beam runs, until you use `--new-key`. `--new-key` makes a new key at once, so every phone that scanned before is shut out. The key is saved in your own app-data folder on the PC, which other accounts can't read.
-- **The connection is not encrypted.** Beam uses plain HTTP, so someone on the same network who can watch its traffic could see the files you send. Avoid public Wi-Fi, or use your phone's hotspot.
+- **HTTP is the default.** Someone who can observe traffic on the network can read the files and clipboard contents you send. Avoid public Wi-Fi, or use your phone's hotspot.
+- **HTTPS is opt-in.** Supply a certificate and key to encrypt traffic. With a local certificate authority, your phone can verify Beam's identity after you install and trust its root certificate on the phone. [HTTPS setup](#encrypt-transfers-with-https)
 - **Only what you share is exposed:** the shared folder, and any single files you add. File names from the phone are cleaned, so they can't escape the folder or overwrite files, and downloads can't reach anything else. Only the PC itself can change what's shared, never the phone.
 - **The clipboard is read only when you tap Get from PC.** Its contents never appear in Beam's log; only the type and size do.
 - **Beam makes no internet connections and collects no data.** The one exception is `beam update`, which contacts GitHub only when you run it. Beam never checks for updates on its own.

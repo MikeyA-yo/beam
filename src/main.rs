@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
+use axum_server::tls_rustls::RustlsConfig;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
@@ -27,6 +28,14 @@ struct Cli {
     /// Port to listen on. If it is taken, the next few ports are tried.
     #[arg(long, default_value_t = 8080)]
     port: u16,
+
+    /// Serve HTTPS with this PEM certificate chain.
+    #[arg(long, requires = "tls_key", value_name = "PEM_FILE")]
+    tls_cert: Option<PathBuf>,
+
+    /// PEM private key for the TLS certificate.
+    #[arg(long, requires = "tls_cert", value_name = "PEM_FILE")]
+    tls_key: Option<PathBuf>,
 
     /// Don't open the QR code page in the browser at startup.
     #[arg(long)]
@@ -90,6 +99,20 @@ async fn main() -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("Update failed: {e}"));
     }
 
+    let tls = match cli.tls_cert.as_ref().zip(cli.tls_key.as_ref()) {
+        Some((cert, key)) => Some(RustlsConfig::from_pem_file(cert, key).await.with_context(
+            || {
+                format!(
+                    "could not load TLS certificate {} and key {}",
+                    cert.display(),
+                    key.display()
+                )
+            },
+        )?),
+        None => None,
+    };
+    let scheme = if tls.is_some() { "https" } else { "http" };
+
     let dir = match cli.dir {
         Some(d) => d,
         None => config::default_dir()?,
@@ -120,11 +143,17 @@ async fn main() -> anyhow::Result<()> {
 
     let phone_urls: Vec<String> = net::lan_candidates()
         .into_iter()
-        .map(|ip| phone_url(ip, port, &token))
+        .map(|ip| session_url(scheme, ip, port, &token))
         .collect();
+    let local_url = session_url(scheme, Ipv4Addr::LOCALHOST, port, &token);
     // Exchanges the token for a cookie in this PC's browser, then shows /qr.
-    let qr_page = format!("http://127.0.0.1:{port}/?t={token}&next=qr");
-    let hotspot = Arc::new(Hotspot::new(phone_url(hotspot::ADDRESS, port, &token)));
+    let qr_page = format!("{local_url}&next=qr");
+    let hotspot = Arc::new(Hotspot::new(session_url(
+        scheme,
+        hotspot::ADDRESS,
+        port,
+        &token,
+    )));
 
     let network = if cli.hotspot {
         start_hotspot(hotspot.clone()).await
@@ -138,7 +167,7 @@ async fn main() -> anyhow::Result<()> {
         requested_port: cli.port,
         phone_urls: &phone_urls,
         qr_page: &qr_page,
-        token: &token,
+        local_url: &local_url,
         key: &key,
         new_key: cli.new_key,
         hotspot: network.as_ref().map(|n| (n, hotspot.beam_url())),
@@ -158,7 +187,7 @@ async fn main() -> anyhow::Result<()> {
     state.hotspot = hotspot.clone();
     // Nothing is copied, so this is quick enough to do before serving.
     share_files(&state.share, &cli.files);
-    let served = server::serve(listener, state, shutdown_signal()).await;
+    let served = server::serve(listener, state, tls, shutdown_signal()).await;
 
     // Even if serving failed: don't leave the PC's hotspot on.
     let turned_off = hotspot.turned_on_by_beam();
@@ -207,8 +236,8 @@ async fn start_hotspot(hotspot: Arc<Hotspot>) -> Option<Network> {
     }
 }
 
-fn phone_url(ip: Ipv4Addr, port: u16, token: &str) -> String {
-    format!("http://{ip}:{port}/?t={token}")
+fn session_url(scheme: &str, ip: Ipv4Addr, port: u16, token: &str) -> String {
+    format!("{scheme}://{ip}:{port}/?t={token}")
 }
 
 struct Banner<'a> {
@@ -217,7 +246,7 @@ struct Banner<'a> {
     requested_port: u16,
     phone_urls: &'a [String],
     qr_page: &'a str,
-    token: &'a str,
+    local_url: &'a str,
     key: &'a session::Key,
     new_key: bool,
     /// The hotspot's network and the link for phones on it, if it's on.
@@ -292,10 +321,7 @@ fn print_banner(b: &Banner) {
             }
             None => {
                 println!("No local network address found. Is this PC connected to Wi-Fi?");
-                println!(
-                    "On this PC only: {}",
-                    phone_url(Ipv4Addr::LOCALHOST, b.port, b.token)
-                );
+                println!("On this PC only: {}", b.local_url);
             }
         }
     }
@@ -310,7 +336,7 @@ fn print_banner(b: &Banner) {
 
 fn print_session(b: &Banner) {
     if b.key.reused {
-        println!("Same QR code as last time, so phones that scanned it are still connected.");
+        println!("Same access key as last time. Existing sessions can reconnect on the same URL.");
     } else if b.new_key {
         println!("New QR code: phones that scanned an older one need to scan again.");
     }

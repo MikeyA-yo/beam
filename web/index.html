@@ -736,10 +736,8 @@
     });
   }
 
-  // The modern clipboard API needs HTTPS, which Beam doesn't have yet, so
-  // this uses the older copy command on a hidden, read-only text box
-  // (read-only so the phone's keyboard doesn't pop up). It has to run
-  // soon after a tap, which it does.
+  // The older copy command works over both HTTP and HTTPS. The hidden text
+  // box is read-only so the phone's keyboard doesn't pop up.
   function copyText(text) {
     const box = document.createElement("textarea");
     box.value = text;

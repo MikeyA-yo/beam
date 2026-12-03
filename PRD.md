@@ -24,7 +24,7 @@ Run one command on the PC, scan a QR code with the phone, and start sending file
 - Automatic clipboard sync. The PC's clipboard goes to the phone only when the user taps for it (see 6.7)
 - Files on the clipboard (copied in Explorer), except a single image file (FR-29); use the shared folder for files
 - A native Android app, Tauri mobile build, or Termux component
-- HTTPS, PWA install, or Android share-sheet integration
+- PWA install or Android share-sheet integration
 - Internet relay or transfers across different networks
 - Automatic device discovery (mDNS); the QR code is the discovery mechanism
 - Multiple PCs, multi-user accounts, or pairing beyond the remembered session key (FR-6a)
@@ -62,7 +62,7 @@ The primary user is Ay: one PC, one phone, same Wi-Fi or the phone's hotspot.
 
 ### 6.2 Auth
 
-- **FR-6:** A request to `/?t=<token>` with the correct token sets an `HttpOnly`, `SameSite=Strict` session cookie and redirects to `/` to strip the token from the URL. The cookie's `Max-Age` is the session length (FR-6a, 24 hours by default), so the phone stays logged in when Android closes Chrome in the background.
+- **FR-6:** A request to `/?t=<token>` with the correct token sets an `HttpOnly`, `SameSite=Strict` session cookie and redirects to `/` to strip the token from the URL. HTTP uses `beam_session`. HTTPS uses `__Secure-beam_session` with the `Secure` attribute. The cookie's `Max-Age` follows the session settings (FR-6a and FR-6b), so the phone stays logged in when Android closes Chrome in the background.
 - **FR-6a:** `--session <TIME>` sets the session length: `30m`, `12h`, `7d` and so on, from 1 minute to 7 days, default 24 hours. Beam saves the token in the user's app-data folder (readable only by that user) and reuses it on later starts until it is older than the session length, so the phone doesn't have to scan again after a restart. A shorter `--session` takes effect at the next start. `--new-key` replaces the saved token straight away, so every phone that scanned before is shut out. If the file is missing, unreadable, or doesn't hold a well-formed token, Beam makes a new one; failing to save it only means phones scan again after a restart. While Beam runs, the token it started with keeps working.
 - **FR-6b:** `--no-expire` keeps the saved token until `--new-key`, however old it is; the cookie gets a 400-day `Max-Age`, the most browsers allow. The token is saved with its lifetime (a length, or no expiry), and a start with neither `--session` nor `--no-expire` keeps that lifetime, so a shortcut that forgets the option doesn't force a rescan. A start with one of them changes it and saves the change. Either way the saved token is reused only while it is within both its own lifetime and the new one: a shorter session takes effect at once, and `--no-expire` never revives a token that already ran out. `--no-expire` and `--session` can't be combined.
 - **FR-7:** Every other route rejects requests without a valid cookie with 401. The page shows a "scan the QR code again" message.
@@ -133,6 +133,10 @@ Through a router, every byte crosses the air twice on one shared channel, often 
 - **FR-44:** The new program is staged next to the old one, then swapped in by renames. It must start and report the expected version with `--version`, or the old program is put back. Windows can't delete a running program, so the old copy (`beam.exe.old`) is removed on the next start.
 - **FR-45:** Clear messages for every failure: no `curl`, no internet (with curl's reason), a checksum mismatch, no download for this kind of computer, and no permission to replace the program (suggest administrator or `sudo`).
 
+### 6.11 HTTPS
+
+- **FR-46:** Passing `--tls-cert` and `--tls-key` together enables TLS on the listening port and uses HTTPS for the PC, Wi-Fi, and hotspot links. Beam serves HTTP by default. Providing just one flag or invalid TLS files fails at startup. Each client needs a certificate that covers the IP in its link. If a local CA issued the certificate, the client must install and trust the root certificate to verify Beam's identity.
+
 ## 7. Non-functional requirements
 
 - **Single binary:** HTML, CSS, and JS are embedded in the binary. The page loads no external CDN, font, or script, because the phone may have no internet.
@@ -180,7 +184,11 @@ Example event over the WebSocket:
 
 ## 10. Security
 
-The threat model is other people on the same Wi-Fi. The token in the QR code is the only thing that grants access. It is remembered on the PC for the session length (at most 7 days, FR-6a), then replaced; `--new-key` replaces it at once. `--no-expire` (FR-6b) trades that limit for convenience, so it is meant only for the user's own PC. `beam update` only installs a download that matches the release's published checksum and comes from this repository's releases (FR-43). It never appears in server logs. Transport is plain HTTP in v1, so traffic on the local network is not encrypted; this is an accepted v1 tradeoff and HTTPS is planned for v2. Filename sanitization and path containment are mandatory because the server writes attacker-influenced names to disk. The clipboard can hold secrets, so it is only read when the phone asks and its contents are never logged. Changing what is shared would let anyone holding the QR code reach any folder on the PC, so it is restricted to the PC itself (FR-35), not merely to holders of the cookie.
+The threat model is other people on the same Wi-Fi. The token in the QR code is the only thing that grants access and never appears in server logs. It is remembered on the PC for the session length (at most 7 days, FR-6a), then replaced. `--new-key` replaces it at once. `--no-expire` (FR-6b) trades that limit for convenience, so it is meant only for the user's own PC. `beam update` only installs a download that matches the release's published checksum and comes from this repository's releases (FR-43).
+
+Transport is plain HTTP by default. Avoid public Wi-Fi in HTTP mode because someone who can observe the network can read the traffic. HTTPS encrypts traffic when both TLS files are configured (FR-46). With a local CA, the phone can verify Beam's identity after the CA's root certificate is installed and trusted on the phone and the certificate covers the IP in the link.
+
+Filename sanitization and path containment are mandatory because the server writes attacker-influenced names to disk. The clipboard can hold secrets, so it is read only when the phone asks and its contents are never logged. Only the PC itself can change what is shared (FR-35), since this operation can expose any folder on the PC.
 
 ## 11. Acceptance criteria
 
@@ -209,7 +217,7 @@ v1 is done when all of these pass on the real setup (Windows laptop + Android ph
 ## 13. Future (v2 and beyond)
 
 - Clipboard extras: optional live sync, clipboard images on macOS and Linux
-- HTTPS (local cert or the DNS-to-LAN-IP trick), which unlocks the real clipboard API (reading the phone's clipboard with one tap, copying images directly), PWA install, and an Android share target
+- Browser clipboard API for a trusted HTTPS connection (reading the phone's clipboard with one tap, copying images directly), PWA install, and an Android share target
 - mDNS discovery, and pairing beyond the remembered session key (FR-6a, FR-6b)
 - A PC-side web page with drag and drop
 - Folder uploads and zipped multi-file downloads
