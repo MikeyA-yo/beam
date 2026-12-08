@@ -16,6 +16,7 @@ pub mod files;
 pub mod hotspot;
 mod human;
 pub mod net;
+pub mod picker;
 mod qr;
 pub mod sanitize;
 pub mod server;

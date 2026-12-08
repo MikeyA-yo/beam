@@ -83,7 +83,7 @@ Files then go straight between phone and PC instead of through a router, so ever
 
 ### Share another folder without restarting
 
-The page that opens in your PC's browser, under the QR code, has a **Shared folder** box. Paste a folder path (in File Explorer, right-click the folder and choose **Copy as path**) and click **Share**. The phone's list switches straight away, uploads go to the new folder, and the phone stays connected. Folders you shared earlier are listed there to switch back with one click, along with any files shared from elsewhere and a **Stop sharing** button for each.
+The page that opens in your PC's browser, under the QR code, has a **Shared folder** box. Click **Choose folder…** and pick a folder in the usual Windows (or macOS, or Linux) folder window, or paste a folder path (in File Explorer, right-click the folder and choose **Copy as path**) and click **Share**. **Add files…** shares single files from anywhere on the PC, such as a film on an external drive, without copying them. The phone's list switches straight away, uploads go to the new folder, and the phone stays connected. Folders you shared earlier are listed there to switch back with one click, along with any files shared from elsewhere and a **Stop sharing** button for each.
 
 Only the PC can do this. The phone can't change or even see which folder is shared, beyond its name.
 

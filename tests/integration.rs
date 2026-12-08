@@ -1518,3 +1518,169 @@ async fn hotspot_turns_on_and_back_off() {
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(json_body(res).await["on"], false);
 }
+
+// ---- The PC's folder and file chooser ----
+
+fn with_chooser(fake: beam::picker::Fake) -> impl FnOnce(AppState) -> AppState {
+    move |state| state.with_picker(beam::picker::Picker::with_backend(fake))
+}
+
+impl TestServer {
+    async fn choose(&self, what: &str) -> reqwest::Response {
+        self.client
+            .post(self.url(&format!("/api/share/choose-{what}")))
+            .header(COOKIE, self.cookie())
+            .header(CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn choosing_a_folder_shares_it() {
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("movie.mp4"), b"m").unwrap();
+    let s = TestServer::start_with(
+        |_| Vec::new(),
+        with_chooser(beam::picker::Fake::picks([other.path().to_path_buf()])),
+    )
+    .await;
+
+    let res = s.choose("folder").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let json = json_body(res).await;
+    assert_eq!(json["cancelled"], false);
+    assert_eq!(
+        std::path::PathBuf::from(json["folder"].as_str().unwrap()),
+        std::path::absolute(other.path()).unwrap()
+    );
+    assert_eq!(listed_names(&s.listing().await), ["movie.mp4"]);
+}
+
+#[tokio::test]
+async fn closing_the_chooser_changes_nothing() {
+    let s =
+        TestServer::start_with(|_| Vec::new(), with_chooser(beam::picker::Fake::cancels())).await;
+    s.put("here.txt", b"x", 0);
+    for what in ["folder", "files"] {
+        let res = s.choose(what).await;
+        assert_eq!(res.status(), StatusCode::OK, "{what}");
+        let json = json_body(res).await;
+        assert_eq!(json["cancelled"], true, "{what}");
+        assert!(json["added"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(listed_names(&s.listing().await), ["here.txt"]);
+}
+
+/// A chooser whose answer is set once the test knows the paths.
+#[derive(Clone, Default)]
+struct Answer(Arc<std::sync::Mutex<Vec<PathBuf>>>);
+
+impl beam::picker::Backend for Answer {
+    fn pick(&self, _: beam::picker::Kind) -> Result<Vec<PathBuf>, beam::picker::PickError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+#[tokio::test]
+async fn choosing_files_shares_them_in_place_and_explains_the_rest() {
+    let answer = Answer::default();
+    let s = TestServer::start_with(|_| Vec::new(), {
+        let answer = answer.clone();
+        move |state| state.with_picker(beam::picker::Picker::with_backend(answer))
+    })
+    .await;
+    let ssd = tempfile::tempdir().unwrap();
+    let video = ssd.path().join("trip.mp4");
+    std::fs::write(&video, b"video").unwrap();
+    s.put("here.txt", b"x", 0);
+    *answer.0.lock().unwrap() = vec![
+        video.clone(),
+        ssd.path().join("gone.mp4"),
+        // Already in the shared folder, so already listed.
+        s.path().join("here.txt"),
+    ];
+
+    let res = s.choose("files").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let json = json_body(res).await;
+    assert_eq!(json["cancelled"], false);
+    assert_eq!(json["added"], serde_json::json!(["trip.mp4"]));
+    let notes: Vec<&str> = json["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_str().unwrap())
+        .collect();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("was not found"), "{notes:?}");
+    assert_eq!(notes[1], "here.txt is already in the shared folder");
+    assert_eq!(json["files"].as_array().unwrap().len(), 1);
+
+    assert_eq!(listed_names(&s.listing().await), ["here.txt", "trip.mp4"]);
+    // Served from the other drive, not copied.
+    assert!(!s.path().join("trip.mp4").exists());
+    let res = s.get("/api/files/trip.mp4").await;
+    assert_eq!(res.bytes().await.unwrap().as_ref(), b"video");
+
+    // Picking it again adds nothing.
+    *answer.0.lock().unwrap() = vec![video];
+    let json = json_body(s.choose("files").await).await;
+    assert!(json["added"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["notes"],
+        serde_json::json!(["trip.mp4 is already shared"])
+    );
+}
+
+#[tokio::test]
+async fn a_chooser_that_cannot_open_says_so() {
+    let s = TestServer::start_with(
+        |_| Vec::new(),
+        with_chooser(beam::picker::Fake::fails(
+            beam::picker::PickError::Unavailable,
+        )),
+    )
+    .await;
+    let res = s.choose("folder").await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let json = json_body(res).await;
+    assert!(
+        json["error"]
+            .as_str()
+            .unwrap()
+            .contains("paste a path instead"),
+        "{json}"
+    );
+}
+
+#[tokio::test]
+async fn chooser_routes_need_the_cookie_and_json() {
+    let s =
+        TestServer::start_with(|_| Vec::new(), with_chooser(beam::picker::Fake::cancels())).await;
+    for what in ["folder", "files"] {
+        let url = s.url(&format!("/api/share/choose-{what}"));
+        let res = s
+            .client
+            .post(&url)
+            .header(CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{what}");
+        // A plain form post (what another site could send) is refused.
+        let res = s
+            .client
+            .post(&url)
+            .header(COOKIE, s.cookie())
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body("a=1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE, "{what}");
+    }
+}

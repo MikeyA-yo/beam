@@ -20,6 +20,7 @@ use crate::clipboard::{self, Clipboard};
 use crate::config::SharedDir;
 use crate::events::{self, Event};
 use crate::hotspot::{self, Hotspot};
+use crate::picker::Picker;
 use crate::share::{self, Share};
 use crate::{auth, files, human, qr, session, socket, upload, watcher};
 
@@ -49,6 +50,8 @@ pub struct AppState {
     pub clipboard: Clipboard,
     /// This PC's Wi-Fi hotspot, for connecting the phone directly.
     pub hotspot: Arc<Hotspot>,
+    /// The PC's own folder and file chooser, for the PC's page.
+    pub picker: Picker,
     /// Flips to `true` on Ctrl+C so long-lived tasks (WebSockets, the
     /// watcher) stop on their own instead of holding up the shutdown.
     shutdown: Arc<watch::Sender<bool>>,
@@ -66,6 +69,7 @@ impl AppState {
             phone_urls: Arc::new(Vec::new()),
             clipboard: Clipboard::system(),
             hotspot: Arc::new(Hotspot::new(String::new())),
+            picker: Picker::system(),
             shutdown: Arc::new(watch::channel(false).0),
         }
     }
@@ -82,6 +86,11 @@ impl AppState {
 
     pub fn with_phone_urls(mut self, urls: Vec<String>) -> Self {
         self.phone_urls = Arc::new(urls);
+        self
+    }
+
+    pub fn with_picker(mut self, picker: Picker) -> Self {
+        self.picker = picker;
         self
     }
 
@@ -159,6 +168,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/share", get(share::get_handler))
         .route("/api/share/folder", put(share::folder_handler))
         .route("/api/share/files/{id}", delete(share::remove_handler))
+        .route(
+            "/api/share/choose-folder",
+            post(share::choose_folder_handler),
+        )
+        .route("/api/share/choose-files", post(share::choose_files_handler))
         // The PC's own hotspot: from the PC itself only, too.
         .route("/api/hotspot", get(hotspot::get_handler))
         .route("/api/hotspot/start", post(hotspot::start_handler))

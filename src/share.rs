@@ -23,6 +23,8 @@ use tokio::sync::watch;
 
 use crate::config::SharedDir;
 use crate::events::Event;
+use crate::hotspot::NoBody;
+use crate::picker::{Kind, PickError};
 use crate::server::AppState;
 use crate::upload;
 
@@ -368,22 +370,154 @@ pub async fn folder_handler(
     if !from_this_pc(&peer) {
         return not_from_this_pc(&peer);
     }
+    match switch_folder(&state, req.path).await {
+        Ok(()) => Json(ShareInfo::of(&state.share)).into_response(),
+        Err(res) => *res,
+    }
+}
+
+/// Shares `path` as the folder, or explains why not.
+async fn switch_folder(state: &AppState, path: String) -> Result<(), Box<Response>> {
     let share = state.share.clone();
-    let result = tokio::task::spawn_blocking(move || share.set_folder(&req.path)).await;
-    match result {
+    match tokio::task::spawn_blocking(move || share.set_folder(&path)).await {
         Ok(Ok(folder)) => {
             tracing::info!("Shared folder is now {}", folder.display.display());
-            Json(ShareInfo::of(&state.share)).into_response()
+            Ok(())
         }
         Ok(Err(e)) => {
             tracing::info!("Shared folder not changed: {e}");
-            error(StatusCode::BAD_REQUEST, e)
+            Err(Box::new(error(StatusCode::BAD_REQUEST, e)))
         }
         Err(e) => {
             tracing::error!("folder change task failed: {e}");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+            Err(Box::new(error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal error",
+            )))
         }
     }
+}
+
+/// What the chooser did, with the updated state for the page.
+#[derive(Serialize)]
+pub struct Chosen {
+    #[serde(flatten)]
+    pub info: ShareInfo,
+    /// Closed without choosing; nothing changed.
+    pub cancelled: bool,
+    /// Names of files now shared.
+    pub added: Vec<String>,
+    /// Files that weren't added, and why.
+    pub notes: Vec<String>,
+}
+
+impl Chosen {
+    fn of(share: &Share) -> Self {
+        Self {
+            info: ShareInfo::of(share),
+            cancelled: false,
+            added: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+}
+
+/// `POST /api/share/choose-folder`: opens the PC's folder chooser and
+/// shares the folder picked. The request waits until the person chooses.
+/// JSON only, like the other changes, so another site can't trigger it.
+pub async fn choose_folder_handler(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(NoBody {}): Json<NoBody>,
+) -> Response {
+    if !from_this_pc(&peer) {
+        return not_from_this_pc(&peer);
+    }
+    let picked = match state.picker.pick(Kind::Folder).await {
+        Ok(paths) => paths.into_iter().next(),
+        Err(e) => return chooser_error(e),
+    };
+    let Some(path) = picked else {
+        return Json(Chosen {
+            cancelled: true,
+            ..Chosen::of(&state.share)
+        })
+        .into_response();
+    };
+    let Some(path) = path.to_str().map(str::to_owned) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "that folder's name can't be shared; rename it or pick another",
+        );
+    };
+    match switch_folder(&state, path).await {
+        Ok(()) => Json(Chosen::of(&state.share)).into_response(),
+        Err(res) => *res,
+    }
+}
+
+/// `POST /api/share/choose-files`: opens the PC's file chooser and shares
+/// the files picked from where they are.
+pub async fn choose_files_handler(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(NoBody {}): Json<NoBody>,
+) -> Response {
+    if !from_this_pc(&peer) {
+        return not_from_this_pc(&peer);
+    }
+    let paths = match state.picker.pick(Kind::Files).await {
+        Ok(paths) => paths,
+        Err(e) => return chooser_error(e),
+    };
+    if paths.is_empty() {
+        return Json(Chosen {
+            cancelled: true,
+            ..Chosen::of(&state.share)
+        })
+        .into_response();
+    }
+    let share = state.share.clone();
+    let results = tokio::task::spawn_blocking(move || {
+        paths.iter().map(|p| share.add_file(p)).collect::<Vec<_>>()
+    })
+    .await;
+    let Ok(results) = results else {
+        tracing::error!("adding chosen files failed");
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+    };
+
+    let mut chosen = Chosen::of(&state.share);
+    for result in results {
+        match result {
+            Ok(Added::Shared(extra)) => {
+                tracing::info!("Sharing {:?} from {}", extra.name, extra.display.display());
+                chosen.added.push(extra.name);
+            }
+            Ok(Added::InFolder(name)) => {
+                chosen
+                    .notes
+                    .push(format!("{name} is already in the shared folder"));
+            }
+            Ok(Added::AlreadyShared(name)) => {
+                chosen.notes.push(format!("{name} is already shared"));
+            }
+            Err(e) => chosen.notes.push(e.to_string()),
+        }
+    }
+    if !chosen.added.is_empty() {
+        // Their names on the phone may be numbered to avoid clashes.
+        let _ = state.events.send(Event::Resync);
+    }
+    Json(chosen).into_response()
+}
+
+fn chooser_error(e: PickError) -> Response {
+    match e {
+        PickError::Failed(ref detail) => tracing::warn!("Chooser failed: {detail}"),
+        _ => tracing::info!("Chooser not opened: {e}"),
+    }
+    error(StatusCode::CONFLICT, e)
 }
 
 /// `DELETE /api/share/files/{id}`: stop sharing a file from elsewhere.

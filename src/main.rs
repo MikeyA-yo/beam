@@ -159,6 +159,7 @@ async fn main() -> anyhow::Result<()> {
     // Nothing is copied, so this is quick enough to do before serving.
     share_files(&state.share, &cli.files);
     let served = server::serve(listener, state, shutdown_signal()).await;
+    beam::picker::on_exit();
 
     // Even if serving failed: don't leave the PC's hotspot on.
     let turned_off = hotspot.turned_on_by_beam();

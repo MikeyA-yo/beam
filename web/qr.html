@@ -119,6 +119,7 @@
     overflow-wrap: anywhere;
   }
   #share form { display: flex; gap: 8px; }
+  #share .choose { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
   #share input {
     flex: 1;
     min-width: 0;
@@ -170,7 +171,8 @@
   <p class="hint">
     Phone and PC must be on the same Wi-Fi. If the page won't open, allow Beam through
     Windows Firewall on private networks, set the Wi-Fi profile to Private, or try
-    <b>Direct to this PC</b> above. This code works until Beam stops.
+    <b>Direct to this PC</b> above. The code stays the same when Beam restarts, so a phone
+    that scanned it stays connected.
   </p>
   </div>
 
@@ -221,12 +223,16 @@
   <section id="share" hidden>
     <h2>Shared folder</h2>
     <p class="path" id="share-folder"></p>
+    <div class="choose">
+      <button id="choose-folder" type="button">Choose folder…</button>
+      <button id="choose-files" type="button" class="plain">Add files…</button>
+    </div>
     <form id="share-form">
       <input id="share-path" type="text" spellcheck="false" autocomplete="off"
-             placeholder="Paste a folder path, like D:\Movies" aria-label="Folder to share">
-      <button id="share-go" type="submit">Share</button>
+             placeholder="Or paste a folder path, like D:\Movies" aria-label="Folder to share">
+      <button id="share-go" type="submit" class="plain">Share</button>
     </form>
-    <p id="share-status" aria-live="polite">Tip: in File Explorer, right-click a folder and choose "Copy as path".</p>
+    <p id="share-status" aria-live="polite">Nothing is copied: the phone gets files straight from where they are.</p>
     <div id="share-recent" hidden>
       <h3>Shared earlier</h3>
       <ul></ul>
@@ -328,6 +334,9 @@
   const form = document.getElementById("share-form");
   const input = document.getElementById("share-path");
   const go = document.getElementById("share-go");
+  const chooseFolder = document.getElementById("choose-folder");
+  const chooseFiles = document.getElementById("choose-files");
+  const buttons = [go, chooseFolder, chooseFiles];
   const shareStatus = document.getElementById("share-status");
   let busy = false;
 
@@ -372,11 +381,12 @@
     document.getElementById("share-files").hidden = info.files.length === 0;
   }
 
-  async function send(method, url, body, done) {
+  // `done` gives the message for success: a string, or [text, tone].
+  async function send(method, url, body, done, working) {
     if (busy) return;
     busy = true;
-    go.disabled = true;
-    say("Working…", "");
+    for (const b of buttons) b.disabled = true;
+    say(working || "Working…", "");
     try {
       const res = await fetch(url, {
         method,
@@ -386,7 +396,9 @@
       const json = await res.json().catch(() => null);
       if (res.ok && json) {
         render(json);
-        say(typeof done === "function" ? done(json) : done, "ok");
+        const msg = typeof done === "function" ? done(json) : done;
+        const [text, tone] = Array.isArray(msg) ? msg : [msg, "ok"];
+        say(text, tone);
         return true;
       }
       const msg = json && json.error ? json.error : `error ${res.status}`;
@@ -395,7 +407,7 @@
       say("Beam isn't responding. Is it still running?", "bad");
     } finally {
       busy = false;
-      go.disabled = false;
+      for (const b of buttons) b.disabled = false;
     }
     return false;
   }
@@ -403,6 +415,26 @@
   function setFolder(path) {
     return send("PUT", "/api/share/folder", { path }, (info) => `Now sharing ${info.folder}. The phone's list has updated.`);
   }
+
+  function names(list) {
+    if (list.length <= 1) return list.join("");
+    return list.slice(0, -1).join(", ") + " and " + list[list.length - 1];
+  }
+
+  const lookForIt = " If you don't see it, look for it on the taskbar.";
+
+  chooseFolder.addEventListener("click", () => send("POST", "/api/share/choose-folder", {}, (info) =>
+    info.cancelled
+      ? ["No folder chosen, so nothing changed.", ""]
+      : `Now sharing ${info.folder}. The phone's list has updated.`,
+    "Choose a folder in the window that opened." + lookForIt));
+
+  chooseFiles.addEventListener("click", () => send("POST", "/api/share/choose-files", {}, (info) => {
+    if (info.cancelled) return ["No files chosen, so nothing changed.", ""];
+    const notes = info.notes.map((n) => n.charAt(0).toUpperCase() + n.slice(1) + ".").join(" ");
+    if (info.added.length === 0) return [notes || "Nothing new to share.", ""];
+    return `Now sharing ${names(info.added)} from where they are. ${notes}`.trim();
+  }, "Choose files in the window that opened." + lookForIt));
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();

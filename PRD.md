@@ -126,6 +126,15 @@ Through a router, every byte crosses the air twice on one shared channel, often 
 - **FR-40:** Same PC-only rule as FR-35: the hotspot routes answer the loopback address only and take JSON only. The password is shown on the PC's screen and in the QR code, never logged.
 - **FR-41:** Windows treats the hotspot as a public network, so the page tells people to allow Beam through the firewall on public networks too.
 
+### 6.11 Choosing what to share with the PC's own file picker (v0.2)
+
+A browser never tells a page the full path of a picked file or folder, so the QR page asks Beam, which opens the operating system's own picker on the PC.
+
+- **FR-46:** The **Shared folder** box has **Choose folder…**, which opens the system's folder picker and switches to the chosen folder exactly as FR-33 does, and **Add files…**, which opens the file picker (several files at once) and shares each file in place as FR-32 does. Pasting a path still works.
+- **FR-47:** Windows uses the standard Open dialog (`IFileOpenDialog`) in front of the browser window. macOS uses `osascript` (`choose folder`, `choose file`). Linux uses `zenity`, or `kdialog` if zenity is missing; with neither, the page says so and suggests pasting a path.
+- **FR-48:** Closing the picker changes nothing. A file that is already in the shared folder or already shared is not added twice; the page says which. Only one picker is open at a time; a second request gets a message to look for the open one.
+- **FR-49:** Same PC-only rule as FR-35: these routes answer the loopback address only and take JSON only. If Beam stops while a Windows picker is open, the browser window it was attached to is re-enabled.
+
 ### 6.10 Updating itself (v0.2)
 
 - **FR-42:** `beam update` installs the newest published (non-draft) GitHub release newer than the running version, pre-releases included, compared by semantic-versioning rules. `beam update --check` only reports. This is the one exception to "no outbound network calls": it runs only when the user types it, and Beam never checks for updates on its own.
@@ -156,6 +165,8 @@ Through a router, every byte crosses the air twice on one shared channel, often 
 | GET | `/api/share` | The shared folder, earlier folders and files shared from elsewhere; PC only (FR-35) |
 | PUT | `/api/share/folder` | Switch the shared folder, JSON `{"path": ...}`; PC only (FR-33) |
 | DELETE | `/api/share/files/{id}` | Stop sharing a file from elsewhere; PC only (FR-34) |
+| POST | `/api/share/choose-folder` | Open the PC's folder picker and share the chosen folder (JSON body `{}`); PC only (FR-46) |
+| POST | `/api/share/choose-files` | Open the PC's file picker and share the chosen files in place (JSON body `{}`); PC only (FR-46) |
 | GET | `/api/hotspot` | Whether the PC's hotspot is on, with its network, password and both QR codes; PC only (FR-36) |
 | POST | `/api/hotspot/start` | Turn the PC's hotspot on (JSON body `{}`); PC only (FR-36, FR-38) |
 | POST | `/api/hotspot/stop` | Turn it off and restore its settings (JSON body `{}`); PC only (FR-38) |

@@ -36,7 +36,7 @@ Rust stable, 2021 edition or newer. Expected crates (check crates.io for current
 - `anyhow` in `main`, `thiserror` for typed errors in modules
 - `arboard` (default features off, so text only) for clipboard text
 - `windows-sys`, Windows only, for `SO_EXCLUSIVEADDRUSE` and clipboard images. Its `unsafe` stays in `socket.rs` and `clipboard/win.rs`, with a `SAFETY` comment on every block.
-- `windows`, Windows only, for Windows Mobile Hotspot (a WinRT API) in `hotspot.rs`. Its bindings are safe; no `unsafe` there.
+- `windows`, Windows only, for Windows Mobile Hotspot (a WinRT API) in `hotspot.rs`, whose bindings are safe (no `unsafe` there), and for the Open dialog (`IFileOpenDialog`, COM) in `picker/win.rs`, whose `unsafe` stays in that file with a `SAFETY` comment on every block.
 - `sha2` to check `beam update` downloads against the release's SHA256SUMS
 - Dev only: `reqwest` and `tempfile` for integration tests
 
@@ -57,6 +57,7 @@ src/
   update.rs      `beam update`: newest GitHub release via the system's curl, checksum, swap
   share.rs       the shared folder (switchable from the PC only), files shared in place
   hotspot.rs     the PC's Wi-Fi hotspot for a direct connection (Windows), PC only
+  picker.rs      the PC's own folder and file picker, one at a time; picker/win.rs (Windows dialog)
   clipboard.rs   clipboard thread, backends, /api/clipboard handlers
   clipboard/     image.rs (image format helpers), dropfiles.rs (files copied in Explorer),
                  win.rs (Windows clipboard images)
