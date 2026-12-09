@@ -81,6 +81,10 @@ Files then go straight between phone and PC instead of through a router, so ever
 - **Already on your phone's hotspot?** Then this can't work: the phone has to leave its own hotspot to join the PC's, which cuts off the connection the PC's hotspot shares. You're already connected directly anyway; for more speed, set the phone's hotspot to 5 GHz in its hotspot settings.
 - **Phone joined but Beam won't open?** Windows treats the hotspot as a public network. Allow Beam through Windows Firewall on **public** networks too.
 
+### Folders and search on the phone
+
+Folders inside the shared folder show on the phone above the files. Tap one to open it, and use the path bar or the phone's back button to go back up. While you're inside a folder, files you send from the phone are saved there; the **Send to PC** box says where. Tap the search button next to **Refresh** to find a file by name in the folder you're in and every folder inside it.
+
 ### Share another folder without restarting
 
 The page that opens in your PC's browser, under the QR code, has a **Shared folder** box. Click **Choose folder…** and pick a folder in the usual Windows (or macOS, or Linux) folder window, or paste a folder path (in File Explorer, right-click the folder and choose **Copy as path**) and click **Share**. **Add files…** shares single files from anywhere on the PC, such as a film on an external drive, without copying them. The phone's list switches straight away, uploads go to the new folder, and the phone stays connected. Folders you shared earlier are listed there to switch back with one click, along with any files shared from elsewhere and a **Stop sharing** button for each.

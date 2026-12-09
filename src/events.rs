@@ -4,6 +4,10 @@
 //! channel, and each connected page gets its own receiver. A page that falls
 //! too far behind gets `{"type":"resync"}` and refetches `/api/files`
 //! instead of being dropped.
+//!
+//! A page inside a folder of the shared folder says so with
+//! `{"view":"Movies/2024"}`, and that folder is watched while it's open
+//! (see [`crate::watcher::Viewers`]).
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -11,11 +15,12 @@ use std::time::{Duration, Instant};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::response::Response;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::watch;
 
+use crate::files;
 use crate::server::AppState;
+use crate::watcher::Seat;
 
 /// Events buffered per receiver before it counts as lagging. Generous,
 /// because events are tiny and a burst of uploads can produce dozens.
@@ -27,6 +32,9 @@ const PING_INTERVAL: Duration = Duration::from_secs(20);
 
 /// A client that answers nothing for this long is considered gone.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(50);
+
+/// Longest message a page sends: a folder path, well under this.
+const MAX_INCOMING: usize = 8 * 1024;
 
 pub const RESYNC: &str = r#"{"type":"resync"}"#;
 
@@ -47,6 +55,17 @@ pub enum Event {
         name: String,
         size: u64,
         modified: u64,
+        /// The folder it landed in, from the shared folder. Left out for
+        /// the shared folder itself.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        path: String,
+    },
+    /// Something changed in the folder at `path` (`""` for the shared
+    /// folder) that the file events don't describe, such as a folder
+    /// appearing, or anything inside a folder a page has open. Pages
+    /// showing it refetch.
+    FolderChanged {
+        path: String,
     },
     /// The list changed wholesale (another folder is shared, say). Pages
     /// refetch `/api/files`. Same message a lagging page gets.
@@ -65,20 +84,23 @@ pub async fn ws_handler(
 ) -> Response {
     // Subscribe before upgrading so nothing published in between is missed.
     let rx = state.events.subscribe();
-    let shutdown = state.shutdown_signal();
-    ws.on_upgrade(move |socket| run(socket, rx, shutdown, peer))
+    ws.max_message_size(MAX_INCOMING)
+        .on_upgrade(move |socket| run(socket, rx, state, peer))
 }
 
 async fn run(
     mut socket: WebSocket,
     mut rx: broadcast::Receiver<Event>,
-    mut shutdown: watch::Receiver<bool>,
+    state: AppState,
     peer: SocketAddr,
 ) {
     tracing::debug!("live updates connected: {}", peer.ip());
+    let mut shutdown = state.shutdown_signal();
     let mut ping = tokio::time::interval(PING_INTERVAL);
     ping.tick().await; // the first tick fires immediately
     let mut last_heard = Instant::now();
+    // The folder this page has open, watched while it's held.
+    let mut seat: Option<Seat> = None;
 
     loop {
         tokio::select! {
@@ -90,6 +112,13 @@ async fn run(
             }
             incoming = socket.recv() => match incoming {
                 None | Some(Err(_) | Ok(Message::Close(_))) => break,
+                Some(Ok(Message::Text(text))) => {
+                    last_heard = Instant::now();
+                    // Leave the old folder first, so moving between two
+                    // folders never holds three watches.
+                    drop(seat.take());
+                    seat = open_folder(&state, text.as_str()).await;
+                }
                 // Pongs (and anything else the page sends) prove it is alive.
                 Some(Ok(_)) => last_heard = Instant::now(),
             },
@@ -107,7 +136,30 @@ async fn run(
             }
         }
     }
+    drop(seat);
     tracing::debug!("live updates disconnected: {}", peer.ip());
+}
+
+#[derive(Deserialize)]
+struct Viewing {
+    view: String,
+}
+
+/// Starts watching the folder a page says it has open. `None` for the
+/// shared folder itself (always watched), and for anything that isn't a
+/// folder the page could open.
+async fn open_folder(state: &AppState, message: &str) -> Option<Seat> {
+    let rel = serde_json::from_str::<Viewing>(message).ok()?.view;
+    if rel.is_empty() {
+        return None;
+    }
+    let view = state.share.view();
+    let root = view.dir.clone();
+    let lookup = rel.clone();
+    let dir = tokio::task::spawn_blocking(move || files::resolve_dir(&view, &lookup))
+        .await
+        .ok()??;
+    state.viewers.join(state, root, dir, rel)
 }
 
 /// The next message to send. `None` once the channel is closed.
@@ -148,6 +200,22 @@ mod tests {
         );
         let json = serde_json::to_string(&Event::FileRemoved { name: "a".into() }).unwrap();
         assert_eq!(json, r#"{"type":"file_removed","name":"a"}"#);
+        let json = serde_json::to_string(&Event::UploadCompleted {
+            name: "a".into(),
+            size: 1,
+            modified: 2,
+            path: String::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"upload_completed","name":"a","size":1,"modified":2}"#
+        );
+        let json = serde_json::to_string(&Event::FolderChanged {
+            path: "Movies/2024".into(),
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"type":"folder_changed","path":"Movies/2024"}"#);
         assert_eq!(serde_json::to_string(&Event::Resync).unwrap(), RESYNC);
     }
 

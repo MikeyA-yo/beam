@@ -21,6 +21,7 @@ struct TestServer {
     /// Stands in for the PC's clipboard, which tests must never touch.
     clipboard: beam::clipboard::Memory,
     share: Arc<Share>,
+    viewers: beam::watcher::Viewers,
 }
 
 impl TestServer {
@@ -51,6 +52,7 @@ impl TestServer {
                 .with_clipboard(beam::clipboard::Clipboard::with_backend(clipboard.clone())),
         );
         let share = state.share.clone();
+        let viewers = state.viewers.clone();
         // Ends with the test's runtime.
         beam::watcher::start(state.clone()).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -75,6 +77,7 @@ impl TestServer {
             dir,
             clipboard,
             share,
+            viewers,
         }
     }
 
@@ -567,7 +570,15 @@ fn sample(len: usize) -> Vec<u8> {
 async fn listing_and_downloads_require_cookie() {
     let s = TestServer::start().await;
     s.put("a.txt", b"x", 0);
-    for path in ["/api/files", "/api/files/a.txt"] {
+    std::fs::create_dir(s.path().join("sub")).unwrap();
+    std::fs::write(s.path().join("sub").join("b.txt"), b"x").unwrap();
+    for path in [
+        "/api/files",
+        "/api/files/a.txt",
+        "/api/files?path=sub",
+        "/api/files/sub/b.txt",
+        "/api/search?q=a",
+    ] {
         let res = s.client.get(s.url(path)).send().await.unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{path}");
     }
@@ -708,8 +719,10 @@ async fn names_outside_the_listing_are_404() {
         format!("/api/files/..%5C{secret_name}"),
         format!("/api/files/%2E%2E%2F{secret_name}"),
         "/api/files/%2E%2E".to_owned(),
-        "/api/files/sub%2Fdeep.txt".to_owned(),
         "/api/files/sub".to_owned(),
+        "/api/files/sub/".to_owned(),
+        "/api/files/sub%2F..%2Fa.txt".to_owned(),
+        "/api/files/sub%5Cdeep.txt".to_owned(),
         format!(
             "/api/files/{}",
             secret
@@ -824,6 +837,23 @@ impl WsClient {
             sock,
             buf: buf[end..].to_vec(),
         })
+    }
+
+    /// Sends a text message. Frames from a client must be masked.
+    async fn send(&mut self, text: &str) {
+        use tokio::io::AsyncWriteExt;
+        let payload = text.as_bytes();
+        let mask = [0x37, 0xfa, 0x21, 0x3d];
+        let mut frame = vec![0x81];
+        if payload.len() < 126 {
+            frame.push(0x80 | payload.len() as u8);
+        } else {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        }
+        frame.extend_from_slice(&mask);
+        frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        self.sock.write_all(&frame).await.unwrap();
     }
 
     async fn fill(&mut self, want: usize) -> bool {
@@ -1683,4 +1713,276 @@ async fn chooser_routes_need_the_cookie_and_json() {
             .unwrap();
         assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE, "{what}");
     }
+}
+
+// ---- Folders inside the shared folder, and search ----
+
+impl TestServer {
+    async fn json(&self, path: &str) -> (StatusCode, serde_json::Value) {
+        let res = self.get(path).await;
+        let status = res.status();
+        let body = res.text().await.unwrap();
+        (status, serde_json::from_str(&body).unwrap_or_default())
+    }
+
+    async fn upload_to(&self, folder: &str, files: &[(&str, &[u8])]) -> reqwest::Response {
+        self.client
+            .post(self.url(&format!("/api/upload?path={}", url_encode(folder))))
+            .header(COOKIE, self.cookie())
+            .header(
+                CONTENT_TYPE,
+                format!("multipart/form-data; boundary={BOUNDARY}"),
+            )
+            .body(multipart_body(files))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// `Movies/2024/film.mp4`, `Movies/notes.txt`, an empty `Empty`, `top.txt`.
+    fn make_tree(&self) {
+        let movies = self.path().join("Movies");
+        std::fs::create_dir_all(movies.join("2024")).unwrap();
+        std::fs::create_dir(self.path().join("Empty")).unwrap();
+        std::fs::write(movies.join("2024").join("film.mp4"), sample(1000)).unwrap();
+        std::fs::write(movies.join("notes.txt"), b"notes").unwrap();
+        self.put("top.txt", b"top", 60);
+    }
+}
+
+fn names_of(list: &serde_json::Value) -> Vec<&str> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn folders_are_listed_and_can_be_opened() {
+    let s = TestServer::start().await;
+    s.make_tree();
+
+    let (status, top) = s.json("/api/files").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(top["path"], "");
+    assert_eq!(
+        top["folders"],
+        serde_json::json!([{"name": "Empty", "items": 0}, {"name": "Movies", "items": 2}])
+    );
+    assert_eq!(names_of(&top["files"]), ["top.txt"]);
+
+    let (_, movies) = s.json("/api/files?path=Movies").await;
+    assert_eq!(movies["path"], "Movies");
+    assert_eq!(movies["folder"], top["folder"]);
+    assert_eq!(names_of(&movies["folders"]), ["2024"]);
+    assert_eq!(names_of(&movies["files"]), ["notes.txt"]);
+
+    let (_, year) = s.json("/api/files?path=Movies%2F2024").await;
+    assert_eq!(names_of(&year["files"]), ["film.mp4"]);
+    assert_eq!(year["files"][0]["size"], 1000);
+}
+
+#[tokio::test]
+async fn files_inside_folders_download_with_ranges() {
+    let s = TestServer::start().await;
+    s.make_tree();
+    let res = s.get("/api/files/Movies/2024/film.mp4").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(header(&res, "content-disposition").contains("filename=\"film.mp4\""));
+    assert_eq!(res.bytes().await.unwrap(), sample(1000));
+    // The page encodes each part; an encoded slash means the same.
+    let res = s.get("/api/files/Movies%2F2024%2Ffilm.mp4").await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = s
+        .get_range("/api/files/Movies/2024/film.mp4", "bytes=10-19")
+        .await;
+    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.bytes().await.unwrap(), sample(1000)[10..20]);
+}
+
+#[tokio::test]
+async fn folder_paths_outside_or_gone_are_404() {
+    let s = TestServer::start().await;
+    s.make_tree();
+    let parent = s.path().parent().unwrap().to_string_lossy().into_owned();
+    for bad in [
+        "..",
+        "Movies/..",
+        "Movies/../..",
+        "./Movies",
+        "/Movies",
+        "Movies/",
+        "nope",
+        "top.txt",
+        parent.as_str(),
+        "C:\\Windows",
+    ] {
+        let path: String = url_encode(bad);
+        let (status, body) = s.json(&format!("/api/files?path={path}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{bad:?}");
+        assert_eq!(body["error"], "that folder isn't on the PC anymore");
+        let (status, _) = s.json(&format!("/api/search?path={path}&q=a")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "search in {bad:?}");
+        let res = s.upload_to(bad, &[("x.txt", b"x")]).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "upload to {bad:?}");
+    }
+    // Nothing landed anywhere.
+    assert_eq!(s.files(), ["Empty", "Movies", "top.txt"]);
+    assert!(!s.path().parent().unwrap().join("x.txt").exists());
+}
+
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b".-_~".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn uploads_land_in_the_folder_being_viewed() {
+    let s = TestServer::start().await;
+    s.make_tree();
+    let mut ws = WsClient::connect(&s, Some(s.cookie())).await.unwrap();
+
+    let res = s
+        .upload_to("Movies/2024", &[("film.mp4", b"from the phone")])
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
+    // Never overwrites, inside folders too.
+    assert_eq!(json["files"][0]["name"], "film (1).mp4");
+    let year = s.path().join("Movies").join("2024");
+    assert_eq!(
+        std::fs::read(year.join("film (1).mp4")).unwrap(),
+        b"from the phone"
+    );
+    assert_eq!(std::fs::read(year.join("film.mp4")).unwrap(), sample(1000));
+
+    let done = ws
+        .expect("upload_completed", |v| v["type"] == "upload_completed")
+        .await;
+    assert_eq!(done["path"], "Movies/2024");
+    assert_eq!(done["name"], "film (1).mp4");
+    // Not at the top of the shared folder.
+    assert!(!s.path().join("film (1).mp4").exists());
+}
+
+#[tokio::test]
+async fn search_looks_inside_folders_nearest_first() {
+    let s = TestServer::start().await;
+    s.make_tree();
+    s.put("Film night.txt", b"x", 60);
+
+    let (status, found) = s.json("/api/search?q=FILM").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(found["more"], false);
+    let got: Vec<(&str, &str, &str)> = found["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["kind"].as_str().unwrap(),
+                r["path"].as_str().unwrap(),
+                r["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("file", "", "Film night.txt"),
+            ("file", "Movies/2024", "film.mp4")
+        ]
+    );
+    assert_eq!(found["results"][1]["size"], 1000);
+
+    let (_, found) = s.json("/api/search?path=Movies&q=20").await;
+    assert_eq!(
+        found["results"],
+        serde_json::json!([{"kind": "folder", "name": "2024", "path": "Movies"}])
+    );
+    let (_, found) = s.json("/api/search?path=Movies&q=night").await;
+    assert_eq!(found["results"], serde_json::json!([]));
+    let (_, found) = s.json("/api/search?q=").await;
+    assert_eq!(found["results"], serde_json::json!([]));
+
+    let long = "a".repeat(201);
+    let (status, _) = s.json(&format!("/api/search?q={long}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_folder_open_on_a_page_is_watched_until_it_leaves() {
+    let s = TestServer::start().await;
+    s.make_tree();
+    let mut ws = WsClient::connect(&s, Some(s.cookie())).await.unwrap();
+    ws.send(r#"{"view":"Movies"}"#).await;
+    assert!(eventually(Duration::from_secs(2), || s.viewers.open() == 1).await);
+    // Let the folder's watcher take its first look.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    std::fs::write(s.path().join("Movies").join("new.txt"), b"x").unwrap();
+    ws.expect("folder_changed", |v| {
+        v["type"] == "folder_changed" && v["path"] == "Movies"
+    })
+    .await;
+
+    // A second page in the same folder shares the watch.
+    let mut other = WsClient::connect(&s, Some(s.cookie())).await.unwrap();
+    other.send(r#"{"view":"Movies"}"#).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.viewers.open(), 1);
+    drop(other);
+
+    // Back to the top: the folder is no longer watched.
+    ws.send(r#"{"view":""}"#).await;
+    assert!(eventually(Duration::from_secs(2), || s.viewers.open() == 0).await);
+    std::fs::write(s.path().join("Movies").join("later.txt"), b"x").unwrap();
+    let seen = ws.drain(Duration::from_millis(1500)).await;
+    assert!(
+        !seen.iter().any(|v| v["type"] == "folder_changed"),
+        "{seen:?}"
+    );
+
+    // Paths the page couldn't open aren't watched.
+    for bad in [r#"{"view":".."}"#, r#"{"view":"nope"}"#, "not json"] {
+        ws.send(bad).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.viewers.open(), 0);
+
+    // Closing the page leaves too.
+    ws.send(r#"{"view":"Movies/2024"}"#).await;
+    assert!(eventually(Duration::from_secs(2), || s.viewers.open() == 1).await);
+    drop(ws);
+    assert!(eventually(Duration::from_secs(2), || s.viewers.open() == 0).await);
+}
+
+#[tokio::test]
+async fn a_new_folder_at_the_top_is_announced() {
+    let s = TestServer::start().await;
+    let mut ws = WsClient::connect(&s, Some(s.cookie())).await.unwrap();
+    std::fs::create_dir(s.path().join("Photos")).unwrap();
+    ws.expect("folder_changed", |v| {
+        v["type"] == "folder_changed" && v["path"] == ""
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sharing_another_folder_changes_the_share_number() {
+    let s = TestServer::start().await;
+    let (_, before) = s.json("/api/files").await;
+    let other = tempfile::tempdir().unwrap();
+    s.share.set_folder(&other.path().to_string_lossy()).unwrap();
+    let (_, after) = s.json("/api/files").await;
+    assert_ne!(before["share"], after["share"]);
 }

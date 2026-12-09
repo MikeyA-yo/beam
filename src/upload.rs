@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use axum::Json;
 use axum::extract::multipart::{Field, MultipartError};
-use axum::extract::{ConnectInfo, Multipart, State};
+use axum::extract::{ConnectInfo, Multipart, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -20,6 +20,7 @@ use thiserror::Error;
 use tokio::io::{AsyncWriteExt, BufWriter};
 
 use crate::events::Event;
+use crate::files::{self, At};
 use crate::human;
 use crate::sanitize::sanitize_filename;
 use crate::server::AppState;
@@ -54,6 +55,8 @@ pub enum UploadError {
     Stalled,
     #[error("the request contained no files")]
     NoFiles,
+    #[error("{}", files::FOLDER_GONE)]
+    NoFolder,
     #[error("could not find a free filename")]
     NoFreeName,
     #[error("could not save the file: {0}")]
@@ -75,6 +78,7 @@ impl UploadError {
         match self {
             Self::DiskFull => StatusCode::INSUFFICIENT_STORAGE,
             Self::Interrupted(_) | Self::NoFiles => StatusCode::BAD_REQUEST,
+            Self::NoFolder => StatusCode::NOT_FOUND,
             Self::Stalled => StatusCode::REQUEST_TIMEOUT,
             Self::NoFreeName | Self::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -108,14 +112,34 @@ pub struct UploadResponse {
     pub files: Vec<Saved>,
 }
 
-/// `POST /api/upload`. Each file part of the multipart body is saved in turn.
-/// The page sends one file per request so each gets its own progress bar,
-/// but several in one request work too.
+/// `POST /api/upload?path=Movies/2024`. Each file part of the multipart
+/// body is saved in turn, in the shared folder or the folder inside it at
+/// `path`. The page sends one file per request so each gets its own
+/// progress bar, but several in one request work too.
 pub async fn handle(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(at): Query<At>,
     mut multipart: Multipart,
 ) -> Result<Json<UploadResponse>, UploadError> {
+    // Found once: if the PC switches folders mid-upload, the files still
+    // finish where they started.
+    let view = state.share.view();
+    let root = view.dir.clone();
+    let rel = at.path.clone();
+    let dir = tokio::task::spawn_blocking(move || {
+        let dir = files::resolve_dir(&view, &rel)?;
+        if dir != view.dir {
+            // The shared folder gets this when it's shared; folders inside
+            // get it when something is sent to them.
+            remove_stale_parts(&dir);
+        }
+        Some(dir)
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or(UploadError::NoFolder)?;
     let mut files = Vec::new();
     loop {
         let field = match multipart.next_field().await {
@@ -132,19 +156,17 @@ pub async fn handle(
             continue;
         };
         let started = Instant::now();
-        // Captured once: if the PC switches folders mid-upload, the file
-        // still finishes where it started.
-        let dir = state.share.dir();
         match save_field(field, &dir, &sent_name).await {
             Ok(saved) => {
-                log_received(&saved, &sent_name, peer, started.elapsed());
+                log_received(&saved, &sent_name, &at.path, peer, started.elapsed());
                 // Pages list the current folder, so a file that landed in
                 // the old one isn't theirs to show.
-                if state.share.dir() == dir {
+                if state.share.dir() == root {
                     let _ = state.events.send(Event::UploadCompleted {
                         name: saved.name.clone(),
                         size: saved.size,
                         modified: unix_now(),
+                        path: at.path.clone(),
                     });
                 }
                 files.push(saved);
@@ -173,14 +195,19 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn log_received(saved: &Saved, sent_name: &str, peer: SocketAddr, elapsed: Duration) {
+fn log_received(saved: &Saved, sent_name: &str, folder: &str, peer: SocketAddr, elapsed: Duration) {
     let renamed = if saved.name == sent_name {
         String::new()
     } else {
         format!(" (saved as {:?})", saved.name)
     };
+    let place = if folder.is_empty() {
+        String::new()
+    } else {
+        format!(" in {folder}")
+    };
     tracing::info!(
-        "Received {sent_name:?}{renamed} from {}: {} in {}, {}",
+        "Received {sent_name:?}{renamed}{place} from {}: {} in {}, {}",
         peer.ip(),
         human::bytes(saved.size),
         human::duration(elapsed),

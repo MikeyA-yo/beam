@@ -8,10 +8,13 @@
 //!
 //! When the PC switches to another folder, the watcher moves to it and
 //! tells every page to refetch the list.
+//!
+//! Folders inside the shared folder are watched only while a page has one
+//! open ([`Viewers`]), so sharing a whole drive costs nothing extra.
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use notify::event::{AccessKind, AccessMode};
@@ -21,7 +24,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::SharedDir;
 use crate::events::Event;
-use crate::files::{self, FileEntry};
+use crate::files::{self, FileEntry, Scan};
 use crate::sanitize::is_partial;
 use crate::server::AppState;
 
@@ -39,6 +42,10 @@ const POLL: Duration = Duration::from_secs(2);
 
 type Snapshot = HashMap<String, FileEntry>;
 
+/// Folders open on pages are watched up to this many at once. Past it, a
+/// page still works; it just updates when refreshed.
+const MAX_OPEN_FOLDERS: usize = 64;
+
 /// Takes the first snapshot and registers the watcher before returning, so
 /// anything that changes afterwards is reported. The task stops on shutdown.
 pub async fn start(state: AppState) -> JoinHandle<()> {
@@ -46,8 +53,8 @@ pub async fn start(state: AppState) -> JoinHandle<()> {
     let mut folder = state.share.subscribe();
     let dir = folder.borrow_and_update().canonical.clone();
     let watcher = watch_or_poll(&dir, signal.clone());
-    let known = snapshot(&state).await.unwrap_or_default();
-    tokio::spawn(run(state, signal, folder, watcher, known))
+    let (known, folders) = snapshot(&state).await.unwrap_or_default();
+    tokio::spawn(run(state, signal, folder, watcher, known, folders))
 }
 
 async fn run(
@@ -56,6 +63,7 @@ async fn run(
     mut folder: watch::Receiver<Arc<SharedDir>>,
     mut watcher: Option<RecommendedWatcher>,
     mut known: Snapshot,
+    mut known_folders: Vec<String>,
 ) {
     let mut shutdown = state.shutdown_signal();
     let mut busy = false;
@@ -98,13 +106,20 @@ async fn run(
         if switched {
             // A list of removals and additions would replay the whole
             // switch file by file; a refetch is one request.
-            known = scan.map(|s| into_snapshot(s.files)).unwrap_or_default();
+            (known, known_folders) = scan.map(split).unwrap_or_default();
             let _ = state.events.send(Event::Resync);
             continue;
         }
         let Some(scan) = scan else { continue };
         busy = scan.busy > 0;
-        let now = into_snapshot(scan.files);
+        let (now, folders) = split(scan);
+        if folders != known_folders {
+            // Pages at the top refetch to show the new folder list.
+            let _ = state.events.send(Event::FolderChanged {
+                path: String::new(),
+            });
+            known_folders = folders;
+        }
         for event in diff(&known, &now) {
             // No receivers just means no page is open.
             let _ = state.events.send(event);
@@ -118,13 +133,162 @@ fn into_snapshot(files: Vec<FileEntry>) -> Snapshot {
     files.into_iter().map(|f| (f.name.clone(), f)).collect()
 }
 
-async fn snapshot(state: &AppState) -> Option<Snapshot> {
+/// The files, and the names of the folders, in one scan.
+fn split(scan: Scan) -> (Snapshot, Vec<String>) {
+    let folders = scan.folders.into_iter().map(|f| f.name).collect();
+    (into_snapshot(scan.files), folders)
+}
+
+async fn snapshot(state: &AppState) -> Option<(Snapshot, Vec<String>)> {
     let view = state.share.view();
-    let files = tokio::task::spawn_blocking(move || files::list(&view))
+    let scan = tokio::task::spawn_blocking(move || files::scan(&view))
         .await
         .ok()?
         .ok()?;
-    Some(into_snapshot(files))
+    Some(split(scan))
+}
+
+// ---- Folders open on pages ----
+
+/// The folders inside the shared folder that pages have open. Each is
+/// watched while at least one page holds a [`Seat`] in it, and its pages
+/// get [`Event::FolderChanged`] when what they'd list changes.
+#[derive(Clone, Default)]
+pub struct Viewers(Arc<Mutex<HashMap<RoomKey, Room>>>);
+
+/// The shared folder and the path from it: the same folder under another
+/// shared folder is another room, with another path to report.
+type RoomKey = (PathBuf, String);
+
+struct Room {
+    seats: usize,
+    task: JoinHandle<()>,
+}
+
+/// A page's hold on an open folder. Dropping it leaves.
+pub struct Seat {
+    viewers: Viewers,
+    key: RoomKey,
+}
+
+impl Viewers {
+    /// `dir` is the canonical folder at `rel` inside the shared folder
+    /// `root`, as [`files::resolve_dir`] gave it. `None` if too many
+    /// folders are open already.
+    pub fn join(&self, state: &AppState, root: PathBuf, dir: PathBuf, rel: String) -> Option<Seat> {
+        let key = (root, rel);
+        let mut rooms = self.lock();
+        if let Some(room) = rooms.get_mut(&key) {
+            room.seats += 1;
+        } else {
+            if rooms.len() >= MAX_OPEN_FOLDERS {
+                tracing::debug!("not watching another open folder: {} are", rooms.len());
+                return None;
+            }
+            let task = tokio::spawn(watch_open_folder(
+                state.clone(),
+                key.0.clone(),
+                dir,
+                key.1.clone(),
+            ));
+            rooms.insert(key.clone(), Room { seats: 1, task });
+        }
+        Some(Seat {
+            viewers: self.clone(),
+            key,
+        })
+    }
+
+    /// How many folders are being watched for pages.
+    pub fn open(&self) -> usize {
+        self.lock().len()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<RoomKey, Room>> {
+        // A panic elsewhere can't leave the map half-changed.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        let mut rooms = self.viewers.lock();
+        if let Some(room) = rooms.get_mut(&self.key) {
+            room.seats = room.seats.saturating_sub(1);
+            if room.seats == 0
+                && let Some(room) = rooms.remove(&self.key)
+            {
+                room.task.abort();
+            }
+        }
+    }
+}
+
+/// What a page shows for a folder; a change means it should refetch.
+#[derive(PartialEq, Eq)]
+struct Listing {
+    files: Vec<FileEntry>,
+    folders: Vec<String>,
+}
+
+async fn look(state: &AppState, dir: &Path) -> Option<(Listing, bool)> {
+    let view = state.share.view();
+    let dir = dir.to_path_buf();
+    let scan = tokio::task::spawn_blocking(move || files::scan_dir(&view, &dir))
+        .await
+        .ok()?
+        .ok()?;
+    let busy = scan.busy > 0;
+    let folders = scan.folders.into_iter().map(|f| f.name).collect();
+    Some((
+        Listing {
+            files: scan.files,
+            folders,
+        },
+        busy,
+    ))
+}
+
+/// Watches one open folder until its last page leaves (the task is
+/// aborted), the PC shares another folder, or Beam stops.
+async fn watch_open_folder(state: AppState, root: PathBuf, dir: PathBuf, rel: String) {
+    let signal = Arc::new(Notify::new());
+    // Quietly polls if the folder can't be watched; the top-level watcher
+    // already told the person at the PC.
+    let watcher = watch(&dir, signal.clone());
+    let mut shutdown = state.shutdown_signal();
+    let (mut known, mut busy) = match look(&state, &dir).await {
+        Some((listing, busy)) => (Some(listing), busy),
+        None => (None, false),
+    };
+    loop {
+        let wait = if busy {
+            BUSY_RECHECK
+        } else if watcher.is_some() {
+            SAFETY_RESCAN
+        } else {
+            POLL
+        };
+        tokio::select! {
+            () = signal.notified() => settle(&signal).await,
+            () = tokio::time::sleep(wait) => {}
+            _ = shutdown.changed() => break,
+        }
+        // Pages leave folders of the old shared folder by themselves.
+        if state.share.dir() != root {
+            break;
+        }
+        let now = look(&state, &dir).await;
+        busy = now.as_ref().is_some_and(|(_, busy)| *busy);
+        let now = now.map(|(listing, _)| listing);
+        if now != known {
+            let _ = state
+                .events
+                .send(Event::FolderChanged { path: rel.clone() });
+            known = now;
+        }
+    }
+    drop(watcher);
 }
 
 /// Watches `dir`, or says it will poll instead (some network drives).

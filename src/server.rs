@@ -22,6 +22,7 @@ use crate::events::{self, Event};
 use crate::hotspot::{self, Hotspot};
 use crate::picker::Picker;
 use crate::share::{self, Share};
+use crate::watcher::Viewers;
 use crate::{auth, files, human, qr, session, socket, upload, watcher};
 
 /// How many ports to try, starting from the requested one.
@@ -52,6 +53,8 @@ pub struct AppState {
     pub hotspot: Arc<Hotspot>,
     /// The PC's own folder and file chooser, for the PC's page.
     pub picker: Picker,
+    /// Folders inside the shared folder that phones have open.
+    pub viewers: Viewers,
     /// Flips to `true` on Ctrl+C so long-lived tasks (WebSockets, the
     /// watcher) stop on their own instead of holding up the shutdown.
     shutdown: Arc<watch::Sender<bool>>,
@@ -70,6 +73,7 @@ impl AppState {
             clipboard: Clipboard::system(),
             hotspot: Arc::new(Hotspot::new(String::new())),
             picker: Picker::system(),
+            viewers: Viewers::default(),
             shutdown: Arc::new(watch::channel(false).0),
         }
     }
@@ -157,7 +161,9 @@ pub fn router(state: AppState) -> Router {
             post(upload::handle).layer(DefaultBodyLimit::disable()),
         )
         .route("/api/files", get(files::list_handler))
-        .route("/api/files/{name}", get(files::download_handler))
+        // A name, or a path into a folder like `Movies/2024/film.mp4`.
+        .route("/api/files/{*path}", get(files::download_handler))
+        .route("/api/search", get(files::search_handler))
         .route(
             "/api/clipboard",
             get(clipboard::get_handler)

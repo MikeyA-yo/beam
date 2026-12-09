@@ -11,6 +11,7 @@ use std::fs;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use axum::Json;
@@ -67,6 +68,9 @@ pub struct Share {
     folder: watch::Sender<Arc<SharedDir>>,
     extras: RwLock<Extras>,
     recent: Mutex<Vec<PathBuf>>,
+    /// Counts switches to another folder, so a phone that was inside a
+    /// subfolder of the old one knows to go back to the top.
+    switches: AtomicU64,
 }
 
 #[derive(Default)]
@@ -126,7 +130,13 @@ impl Share {
             folder: watch::channel(Arc::new(folder)).0,
             extras: RwLock::new(Extras::default()),
             recent: Mutex::new(Vec::new()),
+            switches: AtomicU64::new(0),
         }
+    }
+
+    /// Changes whenever another folder is shared.
+    pub fn generation(&self) -> u64 {
+        self.switches.load(Ordering::Relaxed)
     }
 
     pub fn folder(&self) -> Arc<SharedDir> {
@@ -178,6 +188,7 @@ impl Share {
         let mut recent = lock(&self.recent);
         recent.retain(|p| !same_folder(p, &new.display));
         if old.canonical != new.canonical {
+            self.switches.fetch_add(1, Ordering::Relaxed);
             recent.retain(|p| !same_folder(p, &old.display));
             recent.insert(0, old.display.clone());
             recent.truncate(MAX_RECENT);

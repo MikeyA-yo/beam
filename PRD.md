@@ -81,10 +81,10 @@ The primary user is Ay: one PC, one phone, same Wi-Fi or the phone's hotspot.
 
 ### 6.4 PC to phone (download)
 
-- **FR-17:** List files in the shared folder (top level only for v1), plus files shared from elsewhere (FR-32), with name, size, and modified time, newest first.
+- **FR-17:** List files in the shared folder, plus files shared from elsewhere (FR-32), with name, size, and modified time, newest first. Folders inside it are listed above the files and can be opened (FR-50).
 - **FR-18:** Downloads support HTTP range requests so the browser can resume or seek.
 - **FR-19:** Serve downloads with `Content-Disposition: attachment` and the original filename.
-- **FR-20:** Requests for paths outside the shared folder (traversal, absolute paths, symlinks pointing out) return 404.
+- **FR-20:** Requests for paths outside the shared folder (traversal, absolute paths, symlinks pointing out) return 404. This holds for folders inside it too: a path like `Movies/2024` is followed one listed name at a time, each checked against the canonical shared folder.
 - **FR-21:** Optionally accept files at startup, `beam file1.mp4 file2.pdf`. They are served from where they are, never copied (FR-32).
 
 ### 6.5 Live updates
@@ -135,6 +135,13 @@ A browser never tells a page the full path of a picked file or folder, so the QR
 - **FR-48:** Closing the picker changes nothing. A file that is already in the shared folder or already shared is not added twice; the page says which. Only one picker is open at a time; a second request gets a message to look for the open one.
 - **FR-49:** Same PC-only rule as FR-35: these routes answer the loopback address only and take JSON only. If Beam stops while a Windows picker is open, the browser window it was attached to is re-enabled.
 
+### 6.12 Folders and search on the phone (v0.2)
+
+- **FR-50:** The phone lists the folders inside the shared folder above its files, by name (numbers in order, case ignored), with how many items each holds. Tapping one opens it; a path bar (`Shared › Movies › 2024`) and a back arrow lead back up, and the phone's own back button goes up a folder. Each phone browses on its own; the shared folder doesn't change. Hidden folders, and links leading outside the shared folder or back to it, aren't listed or opened. At most 32 levels deep.
+- **FR-51:** Files sent from the phone go to the folder it has open, which the Send section names ("Saving to Movies › 2024"). Each file keeps the folder it was picked in, even if the phone moves on before it's sent. The usual rules apply there: `.part` then rename, never overwrite (FR-12, FR-13).
+- **FR-52:** A folder open on a phone updates live: the server watches it while at least one page has it open (the page says which over the WebSocket), and pages showing it refetch on `folder_changed`. Folders nobody has open aren't watched, so sharing a whole drive costs nothing. If the open folder is moved or deleted, the phone steps up to the nearest folder that's still there and says why. If the PC shares another folder, phones go back to the top.
+- **FR-53:** A search button next to Refresh opens a search box; closed, it takes no space. Search looks through the open folder and every folder inside it, matching names that contain every typed word, ignoring case. Matches show nearest first, folders before files at the same depth, with the words highlighted and where each one is ("in Photos"). Tapping a folder in the results opens it. A search stops after 200 matches, 100,000 entries or 3 seconds and says so; linked folders can match but aren't searched inside.
+
 ### 6.10 Updating itself (v0.2)
 
 - **FR-42:** `beam update` installs the newest published (non-draft) GitHub release newer than the running version, pre-releases included, compared by semantic-versioning rules. `beam update --check` only reports. This is the one exception to "no outbound network calls": it runs only when the user types it, and Beam never checks for updates on its own.
@@ -158,9 +165,10 @@ A browser never tells a page the full path of a picked file or folder, so the QR
 | GET | `/?t=<token>` | Exchange token for cookie, redirect to `/` |
 | GET | `/` | Serve the embedded page |
 | GET | `/qr` | QR code page for the PC's browser (FR-4a) |
-| GET | `/api/files` | JSON list of shared files |
-| POST | `/api/upload` | Multipart upload, streamed to disk |
-| GET | `/api/files/{name}` | Download one file, with range support |
+| GET | `/api/files?path=` | JSON list of the shared folder, or the folder inside it at `path` (like `Movies/2024`): its folders and files (FR-17, FR-50) |
+| POST | `/api/upload?path=` | Multipart upload, streamed to disk, into the folder at `path` (FR-51) |
+| GET | `/api/files/{*path}` | Download one file, by name or like `Movies/2024/film.mp4`, with range support |
+| GET | `/api/search?path=&q=` | Files and folders matching every word of `q`, in the folder at `path` and inside it (FR-53) |
 | GET | `/ws` | WebSocket for live events |
 | GET | `/api/share` | The shared folder, earlier folders and files shared from elsewhere; PC only (FR-35) |
 | PUT | `/api/share/folder` | Switch the shared folder, JSON `{"path": ...}`; PC only (FR-33) |
@@ -178,6 +186,8 @@ Example event over the WebSocket:
 ```json
 { "type": "file_added", "name": "video.mp4", "size": 2147483648, "modified": 1762780000 }
 ```
+
+`file_added` and `file_removed` are about the top of the shared folder. `upload_completed` carries `"path"` when the file went into a folder inside it. `{"type":"folder_changed","path":"Movies"}` asks pages showing that folder to refetch. A page tells the server which folder it has open with `{"view":"Movies"}` (FR-52).
 
 ## 9. Error handling
 

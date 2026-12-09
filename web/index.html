@@ -18,6 +18,7 @@
     --bad: #c62828;
     --warn-bg: #fff4e5;
     --warn-text: #7a4100;
+    --mark: #d6e4ff;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -33,6 +34,7 @@
       --bad: #ff6b6b;
       --warn-bg: #3a2a10;
       --warn-text: #ffd59a;
+      --mark: #213a66;
     }
   }
   * { box-sizing: border-box; }
@@ -230,6 +232,123 @@
     border: 1px solid var(--border);
     border-radius: 8px;
   }
+  /* ---- Folders and search ---- */
+  .head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button.small.icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    min-width: 40px;
+    padding: 0;
+  }
+  button.small.icon svg { width: 20px; height: 20px; }
+  button.small.icon[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+  /* Opens by growing from nothing, so the list below slides instead of jumping. */
+  .collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows 0.2s ease, opacity 0.2s ease, margin-bottom 0.2s ease;
+  }
+  .collapse > div { overflow: hidden; min-height: 0; }
+  .collapse.open { grid-template-rows: 1fr; opacity: 1; margin-bottom: 12px; }
+  .search-field { position: relative; padding: 2px; }
+  .search-field svg {
+    position: absolute;
+    left: 14px;
+    top: 50%;
+    width: 18px;
+    height: 18px;
+    transform: translateY(-50%);
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .search-field input {
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px 10px 40px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit; /* 16px, so phones don't zoom in on focus */
+  }
+  .search-field input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .crumbs { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .crumbs .back {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    color: var(--text);
+  }
+  .crumbs .back:active { background: var(--track); }
+  .crumbs .back svg { width: 20px; height: 20px; }
+  .trail {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: none;
+  }
+  .trail::-webkit-scrollbar { display: none; }
+  .trail li { flex: none; display: flex; align-items: center; color: var(--muted); font-size: 0.9rem; }
+  .trail li + li::before { content: "›"; margin: 0 6px; }
+  .trail a { color: var(--accent); text-decoration: none; padding: 10px 2px; }
+  .trail [aria-current] { color: var(--text); font-weight: 600; }
+  .note { color: var(--muted); font-size: 0.9rem; margin: 0 0 6px; }
+  #files { transition: opacity 0.15s; }
+  #files.stale { opacity: 0.5; }
+  #files .file.dir { padding: 0; }
+  #files a.open {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 60px;
+    padding: 10px 0;
+    color: inherit;
+    text-decoration: none;
+  }
+  #files a.open:active { background: var(--track); }
+  .glyph {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: var(--track);
+    color: var(--accent);
+  }
+  .glyph svg { width: 22px; height: 22px; }
+  .chev { flex: none; width: 20px; height: 20px; color: var(--muted); }
+  .where {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: -4px 0 12px;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+  .where svg { flex: none; width: 16px; height: 16px; color: var(--accent); }
+  .where b { color: var(--text); font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  mark { background: var(--mark); color: inherit; border-radius: 3px; }
+  @media (prefers-reduced-motion: reduce) {
+    .collapse, #files { transition: none; }
+  }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -246,6 +365,10 @@
       <h2>Send to PC</h2>
       <span class="summary" id="upload-summary" aria-live="polite"></span>
     </div>
+    <p class="where" id="save-to" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2h8.4A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+      <span>Saving to <b id="save-to-name"></b></span>
+    </p>
     <label class="pick">
       Choose files
       <input id="file-input" type="file" multiple>
@@ -292,9 +415,22 @@
       <h2>On PC <span class="folder" id="files-folder"></span></h2>
       <div class="tools">
         <span class="live" id="live" data-state="connecting" aria-live="polite">Connecting…</span>
+        <button class="small icon" id="search-toggle" type="button" aria-label="Search" title="Search" aria-expanded="false" aria-controls="search-box">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
         <button class="small" id="refresh" type="button">Refresh</button>
       </div>
     </div>
+    <div class="collapse" id="search-box" inert>
+      <div>
+        <div class="search-field" role="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <input id="search" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="Search files and folders" placeholder="Search files and folders">
+        </div>
+      </div>
+    </div>
+    <nav class="crumbs" id="crumbs" aria-label="Folder" hidden></nav>
+    <p class="note" id="files-note" role="status" hidden></p>
     <p class="empty" id="files-empty">Loading…</p>
     <ul id="files"></ul>
   </section>
@@ -347,7 +483,9 @@
 
   function addItem(file) {
     const row = buildRow(file);
-    const item = { file, row, state: "queued", xhr: null };
+    // Files go to the folder open when they were picked, even if the
+    // phone moves on before they're sent.
+    const item = { file, row, folder: here, state: "queued", xhr: null };
     row.cancel.addEventListener("click", () => cancel(item));
     row.retry.addEventListener("click", () => retry(item));
     items.push(item);
@@ -444,7 +582,7 @@
 
     const form = new FormData();
     form.append("file", item.file, item.file.name);
-    xhr.open("POST", "/api/upload");
+    xhr.open("POST", "/api/upload" + (item.folder ? "?path=" + encodeURIComponent(item.folder) : ""));
     xhr.send(form);
   }
 
@@ -458,7 +596,7 @@
 
   function succeed(item, body) {
     const saved = body?.files?.[0]?.name;
-    let text = "Sent";
+    let text = item.folder ? `Sent to ${lastPart(item.folder)}` : "Sent";
     if (saved && saved !== item.file.name) text += ` · saved as “${saved}”`;
     item.row.bar.value = 1;
     setState(item, "done", text);
@@ -486,17 +624,133 @@
     pump();
   }
 
-  // ---- On PC: listing and downloads ----
+  // ---- On PC: folders, listing, downloads and search ----
 
   const fileList = document.getElementById("files");
   const filesEmpty = document.getElementById("files-empty");
+  const filesNote = document.getElementById("files-note");
   const refreshBtn = document.getElementById("refresh");
   const filesFolder = document.getElementById("files-folder");
+  const crumbs = document.getElementById("crumbs");
+  const saveTo = document.getElementById("save-to");
+  const saveToName = document.getElementById("save-to-name");
+  const searchToggle = document.getElementById("search-toggle");
+  const searchBox = document.getElementById("search-box");
+  const searchInput = document.getElementById("search");
   let loading = null;
   let reloadAfter = false;
   let refreshTimer = 0;
 
-  refreshBtn.addEventListener("click", () => loadFiles());
+  const ICON = {
+    folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2h8.4A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>',
+    next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  };
+  // "2" before "10", and case doesn't matter, like the PC's file manager.
+  const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+  // The open folder, from the shared folder: "" or like "Movies/2024". It
+  // lives in the address (#/Movies/2024), so the phone's back button goes
+  // up a folder and a reload stays put.
+  let here = pathFromHash();
+  let rootName = "";
+  // Changes when the PC shares another folder (see loadFiles).
+  let shareNumber = null;
+
+  function pathFromHash() {
+    if (!location.hash.startsWith("#/")) return "";
+    try {
+      return location.hash.slice(2).split("/").filter(Boolean).map(decodeURIComponent).join("/");
+    } catch {
+      return "";
+    }
+  }
+  function hashFor(path) {
+    return "#/" + (path ? path.split("/").map(encodeURIComponent).join("/") : "");
+  }
+  function join(folder, name) { return folder ? `${folder}/${name}` : name; }
+  function parentOf(path) { return path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ""; }
+  function lastPart(path) { return path.slice(path.lastIndexOf("/") + 1); }
+  function folderLabel(path) {
+    return path ? path.split("/").join(" › ") : (rootName || "the shared folder");
+  }
+  function fileUrl(folder, name) {
+    return "/api/files/" + join(folder, name).split("/").map(encodeURIComponent).join("/");
+  }
+
+  window.addEventListener("hashchange", () => openFolder(pathFromHash()));
+
+  // Moves to a folder without a link, saying why: replaces the history
+  // entry, so back doesn't return to a folder that's gone.
+  function goTo(path, why) {
+    history.replaceState(null, "", path ? hashFor(path) : location.pathname + location.search);
+    openFolder(path);
+    showNote(why);
+  }
+
+  function openFolder(path) {
+    const moved = path !== here;
+    here = path;
+    if (moved) {
+      hideNote();
+      filesByName.clear();
+      folders = [];
+      fileList.classList.add("stale");
+      // Tapped a folder far down a long list: show the new one from the top.
+      const section = document.getElementById("receive");
+      if (section.getBoundingClientRect().top < 0) section.scrollIntoView({ block: "start" });
+    }
+    showPlace();
+    tellServer();
+    if (searching()) runSearch();
+    loadFiles();
+  }
+
+  // The server watches the folder this page has open, for live updates.
+  function tellServer() {
+    if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ view: here }));
+  }
+
+  // The path bar, the upload destination and the search hint.
+  function showPlace() {
+    saveTo.hidden = !here;
+    saveToName.textContent = here ? folderLabel(here) : "";
+    searchInput.placeholder = here ? `Search in ${lastPart(here)}` : "Search files and folders";
+    crumbs.hidden = !here;
+    if (!here) { crumbs.replaceChildren(); return; }
+    const back = el("a", "back");
+    back.href = hashFor(parentOf(here));
+    back.innerHTML = ICON.back;
+    back.setAttribute("aria-label", `Back to ${parentOf(here) ? lastPart(parentOf(here)) : rootName || "the shared folder"}`);
+    const trail = el("ol", "trail");
+    const parts = here.split("/");
+    const crumb = (label, path, current) => {
+      const li = el("li");
+      if (current) {
+        const span = el("span", "", label);
+        span.setAttribute("aria-current", "page");
+        li.append(span);
+      } else {
+        const a = el("a", "", label);
+        a.href = hashFor(path);
+        li.append(a);
+      }
+      return li;
+    };
+    trail.append(crumb(rootName || "Shared folder", "", false));
+    parts.forEach((part, i) => trail.append(crumb(part, parts.slice(0, i + 1).join("/"), i === parts.length - 1)));
+    crumbs.replaceChildren(back, trail);
+    // The open folder is the one that matters; keep it in view.
+    trail.scrollLeft = trail.scrollWidth;
+  }
+
+  function showNote(text) { filesNote.textContent = text; filesNote.hidden = false; }
+  function hideNote() { filesNote.hidden = true; filesNote.textContent = ""; }
+
+  refreshBtn.addEventListener("click", () => {
+    if (searching()) runSearch();
+    loadFiles();
+  });
 
   // Many uploads can finish in a burst; refetch once after they settle.
   function refreshSoon() {
@@ -505,6 +759,7 @@
   }
 
   const filesByName = new Map();
+  let folders = [];
   // Events that arrive while a list request is in flight. Replayed on top of
   // the response, because the response may be older than the events.
   let eventsDuringLoad = [];
@@ -512,26 +767,49 @@
   function loadFiles() {
     if (expired) return Promise.resolve();
     // One request at a time. If the list changed wholesale while one is in
-    // flight (the PC switched folders), its answer may be stale: go again.
+    // flight (the PC switched folders, the phone opened another), its
+    // answer may be stale: go again.
     if (loading) { reloadAfter = true; return loading; }
     refreshBtn.disabled = true;
     eventsDuringLoad = [];
-    loading = fetch("/api/files", { cache: "no-store" })
+    const asked = here;
+    loading = fetch("/api/files" + (asked ? "?path=" + encodeURIComponent(asked) : ""), { cache: "no-store" })
       .then((res) => {
         if (res.status === 401) { expire(); return null; }
+        if (res.status === 404 && asked) return { gone: true };
         if (!res.ok) throw new Error(`error ${res.status}`);
         return res.json();
       })
       .then((body) => {
         if (!body) return;
-        filesFolder.textContent = body.folder || "";
-        filesFolder.title = body.folder ? `Shared folder on the PC: ${body.folder}` : "";
+        if (asked !== here) { reloadAfter = true; return; }
+        if (body.gone) {
+          // Moved or deleted on the PC. Step up until there's a folder.
+          goTo(parentOf(asked), `“${lastPart(asked)}” isn't on the PC anymore.`);
+          return;
+        }
+        rootName = body.folder || "";
+        filesFolder.textContent = rootName;
+        filesFolder.title = rootName ? `Shared folder on the PC: ${rootName}` : "";
+        const switched = shareNumber !== null && body.share !== shareNumber;
+        shareNumber = body.share;
+        if (switched) {
+          // The PC shares another folder now. A folder open on the phone
+          // belongs to the old one, even if the new one has its name. (If
+          // it didn't, the phone already stepped up; this says why.)
+          const why = `The PC is sharing “${rootName}” now.`;
+          if (here) { goTo("", why); return; }
+          showNote(why);
+        }
+        folders = body.folders || [];
         filesByName.clear();
         for (const f of body.files || []) filesByName.set(f.name, f);
         for (const ev of eventsDuringLoad) applyEvent(ev);
-        renderFiles();
+        showPlace();
+        renderList();
       })
       .catch(() => {
+        fileList.classList.remove("stale");
         filesEmpty.hidden = false;
         filesEmpty.textContent = "Couldn't load the list. Check the Wi-Fi, then tap Refresh.";
       })
@@ -553,25 +831,199 @@
     }
   }
 
-  function renderFiles() {
+  // File events carry their folder; none means the top of the shared folder.
+  function isHere(ev) { return (ev.path || "") === here; }
+
+  function renderList() {
+    if (searching()) return; // the results stay until the search ends
+    fileList.classList.remove("stale");
+    const rows = [...folders]
+      .sort((a, b) => byName.compare(a.name, b.name))
+      .map((d) => folderRow(d.name, here, itemCount(d.items)));
     const files = [...filesByName.values()].sort((a, b) =>
       b.modified - a.modified || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    const rows = files.map((f) => {
-      const li = el("li", "file");
-      const info = el("div", "info");
-      const name = el("span", "name", f.name);
-      name.title = f.name;
-      info.append(name, el("span", "meta", `${formatBytes(f.size)} · ${formatWhen(f.modified)}`));
-      const link = el("a", "dl", "Download");
-      link.href = "/api/files/" + encodeURIComponent(f.name);
-      link.download = f.name;
-      link.setAttribute("aria-label", `Download ${f.name}`);
-      li.append(info, link);
-      return li;
-    });
+    for (const f of files) rows.push(fileRow(f, here, ""));
     fileList.replaceChildren(...rows);
-    filesEmpty.hidden = files.length > 0;
-    filesEmpty.textContent = "No files yet. Put files in the shared folder on the PC.";
+    filesEmpty.hidden = rows.length > 0;
+    filesEmpty.textContent = here
+      ? "This folder is empty."
+      : "No files yet. Put files in the shared folder on the PC.";
+  }
+
+  function itemCount(n) {
+    if (n >= 1000) return "1000+ items";
+    if (n === 0) return "Empty";
+    return n === 1 ? "1 item" : `${n} items`;
+  }
+
+  function folderRow(name, folder, meta, words) {
+    const li = el("li", "file dir");
+    const a = el("a", "open");
+    a.href = hashFor(join(folder, name));
+    const glyph = el("span", "glyph");
+    glyph.innerHTML = ICON.folder;
+    const info = el("span", "info");
+    const label = el("span", "name");
+    label.append(marked(name, words));
+    label.title = name;
+    info.append(label, el("span", "meta", meta));
+    const chev = el("span", "chev");
+    chev.innerHTML = ICON.next;
+    a.append(glyph, info, chev);
+    // Opening a folder from the results shows what's in it.
+    a.addEventListener("click", () => { if (searching()) closeSearch(); });
+    li.append(a);
+    return li;
+  }
+
+  function fileRow(f, folder, where, words) {
+    const li = el("li", "file");
+    const info = el("div", "info");
+    const name = el("span", "name");
+    name.append(marked(f.name, words));
+    name.title = f.name;
+    let meta = `${formatBytes(f.size)} · ${formatWhen(f.modified)}`;
+    if (where) meta += ` · ${where}`;
+    info.append(name, el("span", "meta", meta));
+    const link = el("a", "dl", "Download");
+    link.href = fileUrl(folder, f.name);
+    link.download = f.name;
+    link.setAttribute("aria-label", `Download ${f.name}`);
+    li.append(info, link);
+    return li;
+  }
+
+  // The name, with the searched words highlighted.
+  function marked(name, words) {
+    const out = document.createDocumentFragment();
+    const lower = name.toLowerCase();
+    // Some letters change length when lowercased; don't risk a wrong highlight.
+    if (!words || !words.length || lower.length !== name.length) {
+      out.append(name);
+      return out;
+    }
+    const spans = [];
+    for (const w of words) {
+      for (let i = lower.indexOf(w); i !== -1; i = lower.indexOf(w, i + w.length)) spans.push([i, i + w.length]);
+    }
+    spans.sort((a, b) => a[0] - b[0]);
+    let at = 0;
+    for (const [start, end] of spans) {
+      if (end <= at) continue;
+      const from = Math.max(start, at);
+      if (from > at) out.append(name.slice(at, from));
+      out.append(el("mark", "", name.slice(from, end)));
+      at = end;
+    }
+    if (at < name.length) out.append(name.slice(at));
+    return out;
+  }
+
+  // ---- Search ----
+
+  const SEARCH_DELAY_MS = 250;
+  let searchTimer = 0;
+  let searchSeq = 0;
+
+  function searchOpen() { return searchBox.classList.contains("open"); }
+  function searching() { return searchOpen() && searchInput.value.trim() !== ""; }
+
+  searchToggle.addEventListener("click", () => {
+    if (searchOpen()) {
+      closeSearch();
+    } else {
+      searchBox.inert = false;
+      searchBox.classList.add("open");
+      searchToggle.setAttribute("aria-expanded", "true");
+      // Focus inside the tap, or phones won't show the keyboard.
+      searchInput.focus({ preventScroll: true });
+    }
+  });
+
+  function closeSearch() {
+    searchBox.classList.remove("open");
+    searchBox.inert = true;
+    searchToggle.setAttribute("aria-expanded", "false");
+    if (searchInput.value) {
+      searchInput.value = "";
+      endSearch();
+    }
+  }
+
+  searchInput.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    if (!searchInput.value.trim()) { endSearch(); return; }
+    searchTimer = setTimeout(runSearch, SEARCH_DELAY_MS);
+  });
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeSearch();
+      searchToggle.focus();
+    } else if (e.key === "Enter") {
+      clearTimeout(searchTimer);
+      runSearch();
+      searchInput.blur(); // put the keyboard away to show the results
+    }
+  });
+
+  function endSearch() {
+    searchSeq++; // drop any answer still on its way
+    clearTimeout(searchTimer);
+    hideNote();
+    renderList();
+  }
+
+  function runSearch() {
+    const q = searchInput.value.trim();
+    if (!q || expired) return;
+    const seq = ++searchSeq;
+    const asked = here;
+    const slow = setTimeout(() => { if (seq === searchSeq) showNote("Searching…"); }, 300);
+    fileList.classList.add("stale");
+    fetch(`/api/search?q=${encodeURIComponent(q)}` + (asked ? `&path=${encodeURIComponent(asked)}` : ""), { cache: "no-store" })
+      .then((res) => {
+        if (res.status === 401) { expire(); return null; }
+        if (res.status === 404) return { results: [], gone: true };
+        if (!res.ok) throw new Error(`error ${res.status}`);
+        return res.json();
+      })
+      .then((body) => {
+        if (!body || seq !== searchSeq || !searching()) return;
+        if (body.gone) { loadFiles(); return; } // the listing steps up
+        showResults(body, q);
+      })
+      .catch(() => {
+        if (seq !== searchSeq) return;
+        fileList.classList.remove("stale");
+        showNote("Couldn't search. Check the Wi-Fi, then try again.");
+      })
+      .finally(() => clearTimeout(slow));
+  }
+
+  function showResults(body, q) {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const results = body.results || [];
+    // Where each match is, from the open folder: "in 2024", not "in Movies › 2024".
+    const from = (path) => here && path.startsWith(here + "/") ? path.slice(here.length + 1) : path;
+    const rows = results.map((r) => {
+      const where = r.path === here ? "" : `in ${folderLabel(from(r.path))}`;
+      return r.kind === "folder"
+        ? folderRow(r.name, r.path, where || "Folder", words)
+        : fileRow(r, r.path, where, words);
+    });
+    fileList.classList.remove("stale");
+    fileList.replaceChildren(...rows);
+    const n = results.length;
+    if (!n) {
+      hideNote();
+      filesEmpty.hidden = false;
+      filesEmpty.textContent = `Nothing matches “${q}”` + (here ? ` in ${lastPart(here)}.` : ".");
+      return;
+    }
+    filesEmpty.hidden = true;
+    showNote(body.more
+      ? `Showing the first ${n} matches. Add a word, or open a folder first, to narrow it down.`
+      : n === 1 ? "1 match" : `${n} matches`);
   }
 
   function formatWhen(secs) {
@@ -848,6 +1300,7 @@
     ws.addEventListener("open", () => {
       retryDelay = RETRY_MIN_MS;
       setLive("live", "Live");
+      tellServer();
       // Fetch after subscribing, so nothing that changes in between is missed.
       loadFiles();
     });
@@ -855,9 +1308,14 @@
       const ev = parseJson(e.data);
       if (!ev) return;
       if (ev.type === "resync") { loadFiles(); return; }
+      if (ev.type === "folder_changed") {
+        if (ev.path === here) refreshSoon();
+        return;
+      }
+      if (!isHere(ev)) return;
       applyEvent(ev);
       if (loading) eventsDuringLoad.push(ev);
-      renderFiles();
+      renderList();
     });
     ws.addEventListener("close", () => {
       if (socket !== ws) return;
@@ -892,6 +1350,7 @@
     expired = true;
     banner.hidden = false;
     refreshBtn.disabled = true;
+    searchToggle.disabled = true;
     setClipButtons();
     clearTimeout(retryTimer);
     live.hidden = true;
@@ -962,6 +1421,7 @@
     return node;
   }
 
+  showPlace();
   connect();
 })();
 </script>

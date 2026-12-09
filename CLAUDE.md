@@ -49,7 +49,7 @@ src/
   server.rs      router assembly and shared state
   auth.rs        token exchange, cookie check middleware
   upload.rs      streaming multipart upload
-  files.rs       listing and downloads
+  files.rs       listing, folders inside the shared folder, search and downloads
   events.rs      WebSocket handler and broadcast channel
   watcher.rs     folder watching, emits events
   sanitize.rs    filename sanitization and path containment
