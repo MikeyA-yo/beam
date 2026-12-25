@@ -96,6 +96,7 @@ Beam never overwrites anything: if a file with the same name exists, the new one
 ## If the phone can't connect
 
 - **Same network.** The phone and the PC must be on the same Wi-Fi.
+- **Moved to another Wi-Fi?** No need to restart Beam. When the PC joins a different network, Beam shows a new QR code in the terminal and in the browser page. Scan it once more with the phone.
 - **Firewall.** On Windows, allow Beam through Windows Firewall on private networks, and make sure the Wi-Fi network is set to **Private**, not Public (Settings → Network & internet → Wi-Fi → your network).
 - **Networks that block devices from seeing each other**, common on campus, hotel and office Wi-Fi. Use **Direct to this PC** (Windows), or turn on your phone's hotspot and connect the PC to it. Beam works the same way, and the transfer doesn't use mobile data.
 - **Slow transfers?** Check the PC's Wi-Fi band: 2.4 GHz manages a few MB/s at best, 5 GHz several times that. Use 5 GHz Wi-Fi, a cable for the PC, or the direct connection above.

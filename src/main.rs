@@ -118,10 +118,8 @@ async fn main() -> anyhow::Result<()> {
         .context("could not read the listening address")?
         .port();
 
-    let phone_urls: Vec<String> = net::lan_candidates()
-        .into_iter()
-        .map(|ip| phone_url(ip, port, &token))
-        .collect();
+    let addresses = net::lan_candidates();
+    let phone_urls = phone_urls(&addresses, port, &token);
     // Exchanges the token for a cookie in this PC's browser, then shows /qr.
     let qr_page = format!("http://127.0.0.1:{port}/?t={token}&next=qr");
     let hotspot = Arc::new(Hotspot::new(phone_url(hotspot::ADDRESS, port, &token)));
@@ -144,12 +142,16 @@ async fn main() -> anyhow::Result<()> {
         hotspot: network.as_ref().map(|n| (n, hotspot.beam_url())),
     });
 
-    if !cli.no_open
-        && (!phone_urls.is_empty() || network.is_some())
-        && let Err(e) = browser::open(&qr_page)
-    {
-        println!("(Could not open the browser: {e}. Open the link above instead.)");
-        println!();
+    // Without a network there's nothing to scan yet; the page opens once
+    // there is one.
+    let mut open_later = None;
+    if !cli.no_open {
+        if phone_urls.is_empty() && network.is_none() {
+            open_later = Some(qr_page.clone());
+        } else if let Err(e) = browser::open(&qr_page) {
+            println!("(Could not open the browser: {e}. Open the link above instead.)");
+            println!();
+        }
     }
 
     let mut state = server::AppState::new(token, shared)
@@ -158,6 +160,13 @@ async fn main() -> anyhow::Result<()> {
     state.hotspot = hotspot.clone();
     // Nothing is copied, so this is quick enough to do before serving.
     share_files(&state.share, &cli.files);
+    tokio::spawn(follow_network(
+        state.clone(),
+        port,
+        addresses,
+        qr_page,
+        open_later,
+    ));
     let served = server::serve(listener, state, shutdown_signal()).await;
     beam::picker::on_exit();
 
@@ -210,6 +219,80 @@ async fn start_hotspot(hotspot: Arc<Hotspot>) -> Option<Network> {
 
 fn phone_url(ip: Ipv4Addr, port: u16, token: &str) -> String {
     format!("http://{ip}:{port}/?t={token}")
+}
+
+fn phone_urls(addresses: &[Ipv4Addr], port: u16, token: &str) -> Vec<String> {
+    addresses
+        .iter()
+        .map(|ip| phone_url(*ip, port, token))
+        .collect()
+}
+
+/// Notices the PC moving to another network, or getting one at all, and
+/// shows the new QR code here and on the QR page, so nobody has to restart
+/// Beam. The server itself listens on every network already.
+async fn follow_network(
+    state: server::AppState,
+    port: u16,
+    addresses: Vec<Ipv4Addr>,
+    qr_page: String,
+    mut open_later: Option<String>,
+) {
+    let mut settle = net::Settle::new(addresses.clone());
+    let mut shown = net::main_address(&addresses);
+    let mut stop = state.shutdown_signal();
+    let mut tick = tokio::time::interval(net::CHECK_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = stop.changed() => return,
+        }
+        let Ok(seen) = tokio::task::spawn_blocking(net::lan_candidates).await else {
+            continue;
+        };
+        let Some(now) = settle.observe(seen) else {
+            continue;
+        };
+        tracing::debug!("this PC's addresses are now {now:?}");
+        state.phone_urls.set(phone_urls(&now, port, &state.token));
+        let main = net::main_address(&now);
+        if main == shown {
+            continue;
+        }
+        let was_offline = shown.is_none();
+        shown = main;
+        let Some(ip) = main else {
+            println!();
+            println!("This PC isn't connected to a network right now. Beam keeps running,");
+            println!("and a new QR code appears here once it's connected again.");
+            println!();
+            continue;
+        };
+        let url = phone_url(ip, port, &state.token);
+        println!();
+        if was_offline {
+            println!("This PC is connected to a network now.");
+        } else {
+            println!("This PC is on a different network now, so the QR code has changed.");
+            println!("Phones need to scan the new one, on the same Wi-Fi as this PC.");
+        }
+        println!();
+        println!("Scan this with your phone's camera:");
+        println!();
+        print_qr(&url);
+        println!();
+        println!("  {url}");
+        println!();
+        match open_later.take() {
+            Some(page) if browser::open(&page).is_ok() => {}
+            _ => {
+                println!("The bigger QR code in your browser has changed too:");
+                println!("  {qr_page}");
+                println!();
+            }
+        }
+    }
 }
 
 struct Banner<'a> {
@@ -293,6 +376,7 @@ fn print_banner(b: &Banner) {
             }
             None => {
                 println!("No local network address found. Is this PC connected to Wi-Fi?");
+                println!("A QR code appears here once it is.");
                 println!(
                     "On this PC only: {}",
                     phone_url(Ipv4Addr::LOCALHOST, b.port, b.token)

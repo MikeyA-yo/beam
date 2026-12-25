@@ -77,6 +77,12 @@
   .alts button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   .hint { margin: 20px 0 0; color: var(--muted); font-size: 0.85rem; }
   .none { color: var(--muted); }
+  .moved {
+    margin: 0 0 16px; padding: 10px 14px; border-radius: 12px;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--text); font-weight: 600; font-size: 0.95rem;
+  }
+  .moved[data-tone="bad"] { background: color-mix(in srgb, #e5484d 14%, transparent); }
 
   /* Same Wi-Fi or Direct. */
   .modes { display: inline-flex; gap: 4px; padding: 4px; margin: 4px 0 16px; border: 1px solid var(--border); border-radius: 999px; }
@@ -167,12 +173,14 @@
 
   <div id="mode-wifi">
   <p class="lead">Open the phone's camera, point it at the code, and tap the link.</p>
-  {{CODES}}
+  <p class="moved" id="moved" role="status" hidden></p>
+  <div id="codes" data-version="{{VERSION}}">{{CODES}}</div>
   <p class="hint">
     Phone and PC must be on the same Wi-Fi. If the page won't open, allow Beam through
     Windows Firewall on private networks, set the Wi-Fi profile to Private, or try
     <b>Direct to this PC</b> above. The code stays the same when Beam restarts, so a phone
-    that scanned it stays connected.
+    that scanned it stays connected. If this PC joins a different Wi-Fi, the code here
+    changes by itself and the phone scans it once more.
   </p>
   </div>
 
@@ -244,13 +252,62 @@
   </section>
 </main>
 <script>
-  // Switch which address the code points to.
-  for (const button of document.querySelectorAll("[data-pick]")) {
-    button.addEventListener("click", () => {
-      for (const fig of document.querySelectorAll(".qr")) fig.hidden = fig.dataset.i !== button.dataset.pick;
-      for (const b of document.querySelectorAll("[data-pick]")) b.setAttribute("aria-pressed", String(b === button));
-    });
+  // Switch which address the code points to. Delegated, because the codes
+  // are replaced when the PC changes network.
+  const codes = document.getElementById("codes");
+  codes.addEventListener("click", (e) => {
+    const button = e.target.closest("[data-pick]");
+    if (!button) return;
+    for (const fig of codes.querySelectorAll(".qr")) fig.hidden = fig.dataset.i !== button.dataset.pick;
+    for (const b of codes.querySelectorAll("[data-pick]")) b.setAttribute("aria-pressed", String(b === button));
+  });
+
+  // ---- Follow the PC to another network ----
+
+  const moved = document.getElementById("moved");
+  const CHECK_MS = 3000;
+  // The address in the main code. Turning on this PC's hotspot adds an
+  // address at the end of the list without changing this one.
+  const mainUrl = () => codes.querySelector("figcaption")?.textContent || "";
+  let shownUrl = mainUrl();
+  let misses = 0;
+
+  function note(text, tone) {
+    moved.textContent = text;
+    moved.dataset.tone = tone || "";
+    moved.hidden = !text;
   }
+
+  async function checkCodes() {
+    if (document.visibilityState !== "visible") return;
+    try {
+      const res = await fetch("/api/qr?have=" + encodeURIComponent(codes.dataset.version), { cache: "no-store" });
+      if (!res.ok) throw new Error(String(res.status));
+      const info = await res.json();
+      if (misses >= 2) note("");
+      misses = 0;
+      if (info.codes === null) return;
+      // Beam's own markup: QR codes as SVG and escaped addresses.
+      codes.innerHTML = info.codes;
+      codes.dataset.version = String(info.version);
+      const now = mainUrl();
+      if (now === shownUrl) return;
+      if (!now) {
+        note("This PC isn't connected to Wi-Fi right now. A new code appears here once it is.", "bad");
+      } else if (shownUrl) {
+        note("This PC is on a different Wi-Fi now, so the code has changed. Scan it again with the phone.");
+      } else {
+        note("This PC is connected now. Scan the code with the phone.");
+      }
+      shownUrl = now;
+    } catch {
+      // A missed check or two is normal while the PC changes network.
+      misses += 1;
+      if (misses === 2) note("Beam isn't responding. Is it still running?", "bad");
+    }
+  }
+  setInterval(checkCodes, CHECK_MS);
+  document.addEventListener("visibilitychange", checkCodes);
 
   // ---- Same Wi-Fi or Direct (this PC's hotspot) ----
 

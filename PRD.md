@@ -58,6 +58,7 @@ The primary user is Ay: one PC, one phone, same Wi-Fi or the phone's hotspot.
 - **FR-3:** Generate a random session token (at least 128 bits, URL-safe). It is reused across restarts only as FR-6a allows; otherwise every start makes a new one.
 - **FR-4:** Print the full URL and render it as a QR code in the terminal.
 - **FR-4a:** Also open the PC's default browser at a local page (`/qr`) that shows the QR code large, one per LAN address with a switcher. The page is a web UI served by Beam, not a desktop app, and sits behind the same cookie auth (the browser link exchanges the token first). The terminal output stays as in FR-4. `--no-open` disables opening the browser.
+- **FR-4b:** Beam notices when the PC's addresses change, by checking every 2 seconds and acting once a new set has held for two checks (five for having none, since every Wi-Fi switch passes through that). When the main address changes (the best one that isn't the PC's own hotspot), the terminal says so and prints the new QR code, and the `/qr` page swaps in its new codes by itself with a note explaining why. If the PC had no network at startup, the code is printed, and the browser opened, once it has one. A phone must scan again after a change, because its cookie belongs to the old address. On the phone, a lost connection that lasts about 8 seconds shows what to check, including scanning the new code if the PC changed Wi-Fi.
 - **FR-5:** Use a shared folder, by default `~/Downloads/Beam` (create it if missing), overridable with `--dir`, and switchable while Beam runs (FR-33).
 
 ### 6.2 Auth
@@ -165,6 +166,7 @@ A browser never tells a page the full path of a picked file or folder, so the QR
 | GET | `/?t=<token>` | Exchange token for cookie, redirect to `/` |
 | GET | `/` | Serve the embedded page |
 | GET | `/qr` | QR code page for the PC's browser (FR-4a) |
+| GET | `/api/qr?have=<n>` | `{version, codes}`: the QR page's codes as HTML, or `null` if version `n` is still current (FR-4b) |
 | GET | `/api/files?path=` | JSON list of the shared folder, or the folder inside it at `path` (like `Movies/2024`): its folders and files (FR-17, FR-50) |
 | POST | `/api/upload?path=` | Multipart upload, streamed to disk, into the folder at `path` (FR-51) |
 | GET | `/api/files/{*path}` | Download one file, by name or like `Movies/2024/film.mp4`, with range support |

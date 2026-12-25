@@ -1109,6 +1109,55 @@ async fn qr_page_without_addresses_says_so() {
 }
 
 #[tokio::test]
+async fn qr_codes_api_requires_cookie() {
+    let s = TestServer::start().await;
+    let res = s.client.get(s.url("/api/qr")).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn qr_codes_follow_the_pc_to_a_new_network() {
+    let mut links = None;
+    let s = TestServer::start_with(
+        |t| vec![format!("http://192.168.1.5:8080/?t={t}")],
+        |state| {
+            links = Some(state.phone_urls.clone());
+            state
+        },
+    )
+    .await;
+    let links = links.unwrap();
+
+    let page = s.get("/qr").await.text().await.unwrap();
+    let (version, _) = links.get();
+    assert!(
+        page.contains(&format!("data-version=\"{version}\"")),
+        "{page}"
+    );
+
+    // Nothing changed: no codes, so the page has nothing to redraw.
+    let (status, info) = s.json(&format!("/api/qr?have={version}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["version"], version);
+    assert!(info["codes"].is_null(), "{info}");
+
+    // The PC joins another Wi-Fi.
+    links.set(vec![format!("http://10.0.0.9:8080/?t={}", s.token)]);
+    let (_, info) = s.json(&format!("/api/qr?have={version}")).await;
+    assert_eq!(info["version"], version + 1);
+    let codes = info["codes"].as_str().unwrap();
+    assert!(codes.contains("http://10.0.0.9:8080/"), "{codes}");
+    assert!(!codes.contains("192.168.1.5"), "{codes}");
+    assert_eq!(codes.matches("<svg").count(), 1);
+
+    // And loses its network.
+    links.set(Vec::new());
+    let (_, info) = s.json(&format!("/api/qr?have={}", version + 1)).await;
+    let codes = info["codes"].as_str().unwrap();
+    assert!(codes.contains("No local network address found"), "{codes}");
+}
+
+#[tokio::test]
 async fn exchange_with_next_qr_goes_to_the_qr_page_only() {
     let s = TestServer::start().await;
     let body = |next: &'static str| {

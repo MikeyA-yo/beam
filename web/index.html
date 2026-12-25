@@ -359,6 +359,10 @@
   <div class="banner" id="banner" role="alert" hidden>
     Not connected anymore. Scan the QR code on the PC again.
   </div>
+  <div class="banner" id="lost" role="status" hidden>
+    Can't reach the PC. Check that Beam is still running on it and that this phone is on
+    the same Wi-Fi. If the PC joined a different Wi-Fi, scan the new QR code on its screen.
+  </div>
 
   <section id="send">
     <div class="head">
@@ -1287,9 +1291,20 @@
   const live = document.getElementById("live");
   const RETRY_MIN_MS = 1000;
   const RETRY_MAX_MS = 15000;
+  // Short drops (a screen lock, a busy PC) fix themselves; explain only
+  // when it lasts.
+  const LOST_AFTER_MS = 8000;
+  const lost = document.getElementById("lost");
   let socket = null;
   let retryDelay = RETRY_MIN_MS;
   let retryTimer = 0;
+  let lostTimer = 0;
+
+  function showLost(on) {
+    clearTimeout(lostTimer);
+    lostTimer = 0;
+    lost.hidden = !on;
+  }
 
   function connect() {
     if (expired || socket) return;
@@ -1299,6 +1314,7 @@
     socket = ws;
     ws.addEventListener("open", () => {
       retryDelay = RETRY_MIN_MS;
+      showLost(false);
       setLive("live", "Live");
       tellServer();
       // Fetch after subscribing, so nothing that changes in between is missed.
@@ -1322,6 +1338,14 @@
       socket = null;
       if (expired) return;
       setLive("reconnecting", "Reconnecting…");
+      if (!lostTimer && lost.hidden) {
+        lostTimer = setTimeout(() => {
+          lostTimer = 0;
+          // A phone pauses background tabs, so being cut off there means nothing.
+          const away = document.visibilityState !== "visible";
+          if (!expired && !away && (!socket || socket.readyState !== WebSocket.OPEN)) lost.hidden = false;
+        }, LOST_AFTER_MS);
+      }
       // A refused handshake looks like any other close. Asking the API tells
       // us whether the session ended (401 shows the banner) or the PC is
       // just unreachable.
@@ -1349,6 +1373,7 @@
     if (expired) return;
     expired = true;
     banner.hidden = false;
+    showLost(false);
     refreshBtn.disabled = true;
     searchToggle.disabled = true;
     setClipButtons();

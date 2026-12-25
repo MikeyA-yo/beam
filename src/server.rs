@@ -1,7 +1,7 @@
 use std::future::{Future, IntoFuture};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use axum::Router;
@@ -46,8 +46,8 @@ pub struct AppState {
     /// Live updates for every connected page.
     pub events: broadcast::Sender<Event>,
     /// The URLs a phone can open (with the token), best first. Shown as QR
-    /// codes on `/qr`.
-    pub phone_urls: Arc<Vec<String>>,
+    /// codes on `/qr`, and replaced when the PC changes network.
+    pub phone_urls: PhoneLinks,
     pub clipboard: Clipboard,
     /// This PC's Wi-Fi hotspot, for connecting the phone directly.
     pub hotspot: Arc<Hotspot>,
@@ -69,7 +69,7 @@ impl AppState {
             session: session::DEFAULT,
             share: Arc::new(Share::new(folder)),
             events: events::channel(),
-            phone_urls: Arc::new(Vec::new()),
+            phone_urls: PhoneLinks::default(),
             clipboard: Clipboard::system(),
             hotspot: Arc::new(Hotspot::new(String::new())),
             picker: Picker::system(),
@@ -88,8 +88,8 @@ impl AppState {
         self
     }
 
-    pub fn with_phone_urls(mut self, urls: Vec<String>) -> Self {
-        self.phone_urls = Arc::new(urls);
+    pub fn with_phone_urls(self, urls: Vec<String>) -> Self {
+        self.phone_urls.set(urls);
         self
     }
 
@@ -109,6 +109,26 @@ impl AppState {
 
     pub fn begin_shutdown(&self) {
         self.shutdown.send_replace(true);
+    }
+}
+
+/// The phone URLs, with a number that goes up each time they change so the
+/// `/qr` page can tell.
+#[derive(Clone, Default)]
+pub struct PhoneLinks(Arc<RwLock<(u64, Arc<Vec<String>>)>>);
+
+impl PhoneLinks {
+    pub fn get(&self) -> (u64, Arc<Vec<String>>) {
+        // Nothing can panic while holding the lock, but don't take the
+        // server down over it if something ever did.
+        let guard = self.0.read().unwrap_or_else(|e| e.into_inner());
+        (guard.0, guard.1.clone())
+    }
+
+    pub fn set(&self, urls: Vec<String>) {
+        let mut guard = self.0.write().unwrap_or_else(|e| e.into_inner());
+        guard.0 += 1;
+        guard.1 = Arc::new(urls);
     }
 }
 
@@ -154,6 +174,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/qr", get(qr_page))
+        .route("/api/qr", get(qr_codes))
         // axum's default 2 MB body limit would cut off any real upload.
         // The upload handler streams to disk, so lifting it costs no memory.
         .route(
@@ -344,11 +365,37 @@ fn missing_page(name: &str) -> Response {
 /// terminal. Behind the normal cookie check, because the codes contain
 /// the token.
 async fn qr_page(State(state): State<AppState>) -> Response {
+    let (version, urls) = state.phone_urls.get();
     html_template(
         StatusCode::OK,
         "qr.html",
-        &[("{{CODES}}", &qr_codes_html(&state.phone_urls))],
+        &[
+            ("{{CODES}}", &qr_codes_html(&urls)),
+            ("{{VERSION}}", &version.to_string()),
+        ],
     )
+}
+
+#[derive(Deserialize)]
+struct QrQuery {
+    /// The version the page already shows.
+    have: Option<u64>,
+}
+
+/// `GET /api/qr`: the `/qr` page asks this every few seconds, so its codes
+/// follow the PC to a new network. The codes come back only when they
+/// changed.
+async fn qr_codes(State(state): State<AppState>, Query(query): Query<QrQuery>) -> Response {
+    let (version, urls) = state.phone_urls.get();
+    let codes = (query.have != Some(version)).then(|| qr_codes_html(&urls));
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(serde_json::json!({
+            "version": version,
+            "codes": codes,
+        })),
+    )
+        .into_response()
 }
 
 fn qr_codes_html(urls: &[String]) -> String {
