@@ -1,0 +1,102 @@
+name: Something isn't working
+description: Beam crashed, a transfer failed, the phone can't connect, or something behaves oddly.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this.
+
+        **If the phone can't connect at all**, the steps in [If the phone can't connect](https://github.com/MikeyA-yo/beam#if-the-phone-cant-connect) fix most cases. If they didn't help, please go ahead.
+
+        **Don't paste the address Beam prints or a photo of the QR code.** They contain the key that lets a phone into your PC. If the address matters, replace the part after `?t=` with `XXXX`.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, and what went wrong? Include any message the phone or the PC showed.
+      placeholder: I sent a 3 GB video from my phone and the progress bar stopped at 40%. The phone said "Upload failed".
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Can you make it happen again?
+      description: If it happens every time, list the steps. If it only happened once, say so.
+      placeholder: |
+        1. Run `beam`
+        2. Scan the QR code
+        3. ...
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: Beam version
+      description: Run `beam --version` on the PC.
+      placeholder: beam 0.2.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: pc-os
+    attributes:
+      label: PC operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Linux
+        - Other (say below)
+    validations:
+      required: true
+
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and browser
+      description: The phone model and the browser you opened Beam in.
+      placeholder: Samsung Galaxy A54, Chrome
+    validations:
+      required: true
+
+  - type: dropdown
+    id: connection
+    attributes:
+      label: How are the phone and PC connected?
+      options:
+        - Same Wi-Fi network
+        - The PC is on the phone's hotspot
+        - The phone is on the PC's hotspot (beam's direct connection)
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: What the PC's terminal showed
+      description: |
+        Copy any lines from the window Beam runs in, especially errors. Leave out the address and the QR code.
+        For more detail, run Beam again with `RUST_LOG=beam=debug` set (PowerShell: `$env:RUST_LOG="beam=debug"; beam`, macOS or Linux: `RUST_LOG=beam=debug beam`).
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots from the phone, file sizes or types involved, antivirus or VPN on the PC, anything that might matter.
+    validations:
+      required: false

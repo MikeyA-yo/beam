@@ -1,0 +1,33 @@
+name: Idea or request
+description: Something Beam should do, or do differently.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas are welcome, small or big. One thing Beam won't change: nothing gets installed on the phone. Everything has to work in the phone's browser.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the situation, not only the feature. Knowing what you were doing helps find the best fix.
+      placeholder: I move photos from my phone to my PC every evening, and I have to pick them one at a time.
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: How you picture it working, if you have an idea. "Not sure" is a fine answer.
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Your PC's operating system, your phone, other apps that do this well, sketches or screenshots.
+    validations:
+      required: false

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: The phone can't connect
+    url: https://github.com/MikeyA-yo/beam#if-the-phone-cant-connect
+    about: Firewall and network steps that fix most connection problems. Read these first.
